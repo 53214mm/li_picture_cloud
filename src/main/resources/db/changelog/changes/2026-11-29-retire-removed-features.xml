@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  优化004：删除 2026-10-22 精简（DECISIONS D-03）后代码已不再读写的表和列。
+  每个变更都先检查目标是否存在，不存在就只标记为已执行；删除不可回滚，上线前必须先备份数据库。
+-->
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.24.xsd">
+
+    <changeSet id="20261129-retire-companion-proposal-reaction" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="companion_proposal_reaction"/></preConditions>
+        <dropTable tableName="companion_proposal_reaction"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-companion-proposal" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="companion_proposal"/></preConditions>
+        <dropTable tableName="companion_proposal"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-companion-autonomy-contract" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="companion_autonomy_contract"/></preConditions>
+        <dropTable tableName="companion_autonomy_contract"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-companion-presence-usage" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="companion_presence_usage"/></preConditions>
+        <dropTable tableName="companion_presence_usage"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-companion-observation-usage" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="companion_observation_usage"/></preConditions>
+        <dropTable tableName="companion_observation_usage"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-creation-fusion-image" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="creation_fusion_image"/></preConditions>
+        <dropTable tableName="creation_fusion_image"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-creation-candidate" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="creation_candidate"/></preConditions>
+        <dropTable tableName="creation_candidate"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-creation-lineage" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="creation_lineage"/></preConditions>
+        <dropTable tableName="creation_lineage"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-creation-task" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="creation_task"/></preConditions>
+        <dropTable tableName="creation_task"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-recipe-execution" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="recipe_execution"/></preConditions>
+        <dropTable tableName="recipe_execution"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-recipe-version" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="recipe_version"/></preConditions>
+        <dropTable tableName="recipe_version"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-recipe" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="recipe"/></preConditions>
+        <dropTable tableName="recipe"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-mcp-tool-whitelist" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="mcp_tool_whitelist"/></preConditions>
+        <dropTable tableName="mcp_tool_whitelist"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-mcp-connection" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="mcp_connection"/></preConditions>
+        <dropTable tableName="mcp_connection"/>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-retire-chat-boundary-epoch" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN"><columnExists tableName="companion_chat_boundary" columnName="chatEpoch"/></preConditions>
+        <dropColumn tableName="companion_chat_boundary" columnName="chatEpoch"/>
+        <rollback/>
+    </changeSet>
+</databaseChangeLog>

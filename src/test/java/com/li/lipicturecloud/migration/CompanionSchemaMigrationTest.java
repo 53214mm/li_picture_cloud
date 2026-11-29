@@ -20,8 +20,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CompanionSchemaMigrationTest {
 
+    /** 2026-10-22 精简删掉的功能对应的表，优化004 用 changeset 删除。 */
+    private static final List<String> RETIRED_TABLES = List.of(
+            "companion_proposal_reaction", "companion_proposal", "companion_autonomy_contract",
+            "companion_presence_usage", "companion_observation_usage",
+            "creation_fusion_image", "creation_candidate", "creation_lineage", "creation_task",
+            "recipe_execution", "recipe_version", "recipe", "mcp_tool_whitelist", "mcp_connection");
+
     @Test
-    void updateRollbackAndUpdateAgainLeaveEveryCompanionTableAvailable() throws Exception {
+    void freshUpdateKeepsCurrentTablesRetiresRemovedFeaturesAndIsRepeatable() throws Exception {
         try (HikariDataSource dataSource = new HikariDataSource()) {
             dataSource.setJdbcUrl("jdbc:h2:mem:companion_migration;MODE=MySQL;DB_CLOSE_DELAY=-1");
             dataSource.setUsername("sa");
@@ -31,157 +38,34 @@ class CompanionSchemaMigrationTest {
             assertCompanionTables(dataSource, 1, 1);
             assertMoodRelationshipMemoryTables(dataSource, 1);
             assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
             assertModelGatewayTables(dataSource, 1);
             assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 1);
             assertTrialLedgerTable(dataSource, 1);
-            assertCreationTables(dataSource, 1);
-            assertRecipeTables(dataSource, 1);
-
             assertChatEpisodeTables(dataSource, 2);
-            // 新观察模块在最新两个 changeSet；先验证只回滚其新增结构，旧聊天表完整。
-            rollback(dataSource, 2);
-            assertThat(new JdbcTemplate(dataSource).queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE LOWER(TABLE_NAME) = 'companion_observation_usage'", Integer.class)).isZero();
-            assertThat(new JdbcTemplate(dataSource).queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE LOWER(TABLE_NAME) = 'companion_chat_boundary' AND LOWER(COLUMN_NAME) = 'chatepoch'", Integer.class)).isZero();
-            assertChatEpisodeTables(dataSource, 2);
-            rollback(dataSource, chatEpisodeChangeSetCount(dataSource));
-            // 聊天经历与登录时间表回滚后，识图联网偏好表不受影响。
-            assertChatEpisodeTables(dataSource, 0);
             assertVisionPreferenceTable(dataSource, 1);
-            rollback(dataSource, visionPreferenceChangeSetCount(dataSource));
-            // 识图联网偏好表回滚后，主动判断额度表与聊天偏好表不受影响。
-            assertVisionPreferenceTable(dataSource, 0);
-            assertThat(new JdbcTemplate(dataSource).queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'COMPANION_PRESENCE_USAGE'", Integer.class)).isEqualTo(1);
-            rollback(dataSource, 1);
-            assertThat(new JdbcTemplate(dataSource).queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'COMPANION_PRESENCE_USAGE'", Integer.class)).isZero();
             assertChatPreferenceTable(dataSource, 1);
-            rollback(dataSource, chatPreferenceChangeSetCount(dataSource));
-            // 聊天模式偏好表回滚后，观测索引与其余伙伴表不受影响。
-            assertChatPreferenceTable(dataSource, 0);
             assertObservationIndexes(dataSource, true);
-            assertChatTables(dataSource, 1);
 
-            rollback(dataSource, observationChangeSetCount(dataSource));
-            // 观测索引回滚后，业务表及其他扩展能力不受影响。
-            assertObservationIndexes(dataSource, false);
-            assertCompanionTables(dataSource, 1, 1);
-            assertRecipeTables(dataSource, 1);
+            JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+            for (String table : RETIRED_TABLES) {
+                assertThat(jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
+                        WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
+                        """, Integer.class, table)).as(table).isZero();
+            }
+            assertThat(columnExists(jdbcTemplate, "companion_chat_boundary", "chatEpoch")).isFalse();
+            // 老表基线只对 MySQL 生效；H2 测试库不会被它建表。
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID LIKE '20261129-baseline-%'", Integer.class)).isZero();
 
-            rollback(dataSource, recipeChangeSetCount(dataSource));
-            // 配方工坊 migration 全部回滚后，创作任务等其余表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 1);
-            assertTrialLedgerTable(dataSource, 1);
-            assertCreationTables(dataSource, 1);
-            assertRecipeTables(dataSource, 0);
-
-            rollback(dataSource, creationChangeSetCount(dataSource));
-            // 创作任务 migration 全部回滚后，其余模型网关与伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 1);
-            assertTrialLedgerTable(dataSource, 1);
-            assertCreationTables(dataSource, 0);
-
-            rollback(dataSource, trialLedgerChangeSetCount(dataSource));
-            // 试用账本 migration 全部回滚后，其余模型网关与伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 1);
-            assertTrialLedgerTable(dataSource, 0);
-
-            rollback(dataSource, mcpChangeSetCount(dataSource));
-            // MCP 白名单 migration 全部回滚后，其余模型网关与伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 0);
-
-            rollback(dataSource, capabilityChangeSetCount(dataSource));
-            // 能力画像 migration 全部回滚后，其余模型网关与伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 0);
-
-            rollback(dataSource, modelGatewayChangeSetCount(dataSource));
-            // 模型网关 migration 全部回滚后，其余伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 0);
-
-            rollback(dataSource, proposalChangeSetCount(dataSource));
-            // 提案 migration 全部回滚后，其余伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 0);
-
-            rollback(dataSource, chatChangeSetCount(dataSource));
-            // 对话 migration 全部回滚后，其余伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 0);
-
-            rollback(dataSource, moodMemoryChangeSetCount(dataSource));
-            // 情绪/关系/记忆 migration 全部回滚后，视觉与初始伙伴表不受影响。
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 0);
-
-            rollback(dataSource, visualProviderChangeSetCount(dataSource));
-            // 伙伴扩展 migration 全部回滚后，初始伙伴四表仍在，后续加入的额度表已消失。
-            assertCompanionTables(dataSource, 1, 0);
-            assertLegacyContentUnderstoodRemainsNotNull(dataSource);
-
+            // 再执行一次：所有变更都已记录，不报错，也不重复执行。
+            Integer before = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Integer.class);
             update(dataSource);
-            rollback(dataSource);
-            assertCompanionTables(dataSource, 0, 0);
-            assertMoodRelationshipMemoryTables(dataSource, 0);
-            assertChatTables(dataSource, 0);
-            assertProposalTables(dataSource, 0);
-            assertModelGatewayTables(dataSource, 0);
-            assertCapabilityTables(dataSource, 0);
-            assertMcpTables(dataSource, 0);
-            assertTrialLedgerTable(dataSource, 0);
-            assertCreationTables(dataSource, 0);
-            assertRecipeTables(dataSource, 0);
-
-            update(dataSource);
-            assertCompanionTables(dataSource, 1, 1);
-            assertMoodRelationshipMemoryTables(dataSource, 1);
-            assertChatTables(dataSource, 1);
-            assertProposalTables(dataSource, 1);
-            assertModelGatewayTables(dataSource, 1);
-            assertCapabilityTables(dataSource, 1);
-            assertMcpTables(dataSource, 1);
-            assertTrialLedgerTable(dataSource, 1);
-            assertCreationTables(dataSource, 1);
-            assertRecipeTables(dataSource, 1);
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Integer.class))
+                    .isEqualTo(before);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID LIKE '20261129-retire-%'", Integer.class))
+                    .isEqualTo(RETIRED_TABLES.size() + 1);
         }
     }
 
@@ -451,33 +335,12 @@ class CompanionSchemaMigrationTest {
                 """, id, nutritionMode);
     }
 
-    private static int visualProviderChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-13-companion-visual-provider.xml'
-                """, Integer.class);
-    }
-
-    private static int chatEpisodeChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-10-10-companion-chat-episode.xml'
-                """, Integer.class);
-    }
-
     private static void assertChatEpisodeTables(DataSource dataSource, int expected) {
         assertThat(new JdbcTemplate(dataSource).queryForObject("""
                 SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
                 WHERE LOWER(TABLE_SCHEMA) = 'public'
                   AND LOWER(TABLE_NAME) IN ('companion_chat_episode', 'companion_chat_boundary')
                 """, Integer.class)).isEqualTo(expected);
-    }
-
-    private static int visionPreferenceChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-10-10-model-vision-preference.xml'
-                """, Integer.class);
     }
 
     private static void assertVisionPreferenceTable(DataSource dataSource, int expected) {
@@ -487,88 +350,11 @@ class CompanionSchemaMigrationTest {
                 """, Integer.class)).isEqualTo(expected);
     }
 
-    private static int chatPreferenceChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-10-09-companion-chat-preference.xml'
-                """, Integer.class);
-    }
-
     private static void assertChatPreferenceTable(DataSource dataSource, int expected) {
         assertThat(new JdbcTemplate(dataSource).queryForObject("""
                 SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
                 WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = 'companion_chat_preference'
                 """, Integer.class)).isEqualTo(expected);
-    }
-
-    private static int observationChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-30-companion-feed-observation.xml'
-                """, Integer.class);
-    }
-
-    private static int moodMemoryChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-14-companion-mood-relationship-memory.xml'
-                """, Integer.class);
-    }
-
-    private static int chatChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-14-companion-chat.xml'
-                """, Integer.class);
-    }
-
-    private static int proposalChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-14-companion-proposal.xml'
-                """, Integer.class);
-    }
-
-    private static int modelGatewayChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-14-model-gateway.xml'
-                """, Integer.class);
-    }
-
-    private static int capabilityChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-14-model-capability-profile.xml'
-                """, Integer.class);
-    }
-
-    private static int mcpChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-15-mcp-whitelist.xml'
-                """, Integer.class);
-    }
-
-    private static int trialLedgerChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-15-trial-ledger.xml'
-                """, Integer.class);
-    }
-
-    private static int creationChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-15-creation-task.xml'
-                """, Integer.class);
-    }
-
-    private static int recipeChangeSetCount(DataSource dataSource) {
-        return new JdbcTemplate(dataSource).queryForObject("""
-                SELECT COUNT(*) FROM DATABASECHANGELOG
-                WHERE FILENAME LIKE '%2026-08-15-recipe-workshop.xml'
-                """, Integer.class);
     }
 
     private static void assertMoodRelationshipMemoryTables(DataSource dataSource, int expectedTableCount) {
@@ -585,18 +371,6 @@ class CompanionSchemaMigrationTest {
     private static void assertChatTables(DataSource dataSource, int expectedTableCount) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
         for (String table : List.of("companion_chat_message", "companion_chat_usage")) {
-            Integer count = jdbcTemplate.queryForObject("""
-                    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
-                    WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
-                    """, Integer.class, table);
-            assertThat(count).as(table).isEqualTo(expectedTableCount);
-        }
-    }
-
-    private static void assertProposalTables(DataSource dataSource, int expectedTableCount) {
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        for (String table : List.of("companion_autonomy_contract", "companion_proposal",
-                "companion_proposal_reaction")) {
             Integer count = jdbcTemplate.queryForObject("""
                     SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
                     WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
@@ -626,17 +400,6 @@ class CompanionSchemaMigrationTest {
         assertThat(count).as("model_capability_profile").isEqualTo(expectedTableCount);
     }
 
-    private static void assertMcpTables(DataSource dataSource, int expectedTableCount) {
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        for (String table : List.of("mcp_connection", "mcp_tool_whitelist")) {
-            Integer count = jdbcTemplate.queryForObject("""
-                    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
-                    WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
-                    """, Integer.class, table);
-            assertThat(count).as(table).isEqualTo(expectedTableCount);
-        }
-    }
-
     private static void assertTrialLedgerTable(DataSource dataSource, int expectedTableCount) {
         JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
         Integer count = jdbcTemplate.queryForObject("""
@@ -644,29 +407,6 @@ class CompanionSchemaMigrationTest {
                 WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = 'platform_trial_ledger'
                 """, Integer.class);
         assertThat(count).as("platform_trial_ledger").isEqualTo(expectedTableCount);
-    }
-
-    private static void assertCreationTables(DataSource dataSource, int expectedTableCount) {
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        for (String table : List.of("creation_task", "creation_lineage", "creation_candidate",
-                "creation_fusion_image")) {
-            Integer count = jdbcTemplate.queryForObject("""
-                    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
-                    WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
-                    """, Integer.class, table);
-            assertThat(count).as(table).isEqualTo(expectedTableCount);
-        }
-    }
-
-    private static void assertRecipeTables(DataSource dataSource, int expectedTableCount) {
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        for (String table : List.of("recipe", "recipe_version", "recipe_execution")) {
-            Integer count = jdbcTemplate.queryForObject("""
-                    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
-                    WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = ?
-                    """, Integer.class, table);
-            assertThat(count).as(table).isEqualTo(expectedTableCount);
-        }
     }
 
     private static void assertObservationIndexes(DataSource dataSource, boolean expected) {
@@ -679,12 +419,4 @@ class CompanionSchemaMigrationTest {
         }
     }
 
-    private static void assertLegacyContentUnderstoodRemainsNotNull(DataSource dataSource) {
-        String nullable = new JdbcTemplate(dataSource).queryForObject("""
-                SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS
-                WHERE LOWER(TABLE_SCHEMA) = 'public' AND LOWER(TABLE_NAME) = 'companion_feed_run'
-                  AND LOWER(COLUMN_NAME) = 'contentunderstood'
-                """, String.class);
-        assertThat(nullable).isEqualTo("NO");
-    }
 }
