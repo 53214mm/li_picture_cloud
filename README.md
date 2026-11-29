@@ -13,7 +13,7 @@
 2. 自研素材 AI Agent，以"绫页"为形象：用多模态模型理解素材，有长期记忆，能按用户习惯调整，用户说一句话就能查找、整理素材；
 3. 增加论坛等社区功能。
 
-进度见 [STATE.md](STATE.md)，具体工作见[需求清单](docs/需求清单.md)。
+当前进度见 [STATE.md](STATE.md)。
 
 ## 现有功能
 
@@ -53,7 +53,8 @@ flowchart LR
 需要 JDK 21、Node.js 22、MySQL 8、Redis 7；用到绫页记忆召回时还需要 PostgreSQL + pgvector（`compose.pgvector.yaml`）。
 
 ```powershell
-# 后端，端口 8124。先按 docs/开发环境.md 准备 application-local.yaml
+# 后端，端口 8124。先把 src/main/resources/application-local.example.yaml
+# 复制为 application-local.yaml，填好 MySQL、Redis、COS 和模型 Key（这个文件不进仓库）
 ./mvnw spring-boot:run
 
 # 前端
@@ -62,7 +63,7 @@ npm ci
 npm run dev
 ```
 
-数据库初始化和初始账号见[初始化账号](docs/初始化账号.md)，服务器部署见[部署](docs/部署.md)。
+第一次启动前，依次执行 `sql/` 下的建表脚本；开发环境再执行 `sql/dev_seed_users.sql` 生成测试账号。服务器部署用 `compose.yaml`，环境变量参考 `.env.example`。
 
 ## 测试
 
@@ -81,12 +82,6 @@ npm test; npm run lint; npm run build; npm run check:bundle   # 前端
 ├─ sql/                        老表的建表脚本和种子账号（迁移到 Liquibase 前使用）
 ├─ deploy/nginx/               Nginx 配置模板
 ├─ scripts/                    本地构建辅助脚本
-├─ docs/                       工作规范、需求清单、开发 / 部署说明
 ├─ compose.yaml                生产容器编排
 └─ Dockerfile                  后端镜像构建
 ```
-
-## 文档
-
-- [工作规范](docs/工作规范.md) · [需求清单](docs/需求清单.md)
-- [开发环境](docs/开发环境.md) · [初始化账号](docs/初始化账号.md) · [部署](docs/部署.md) · [疑难杂症](docs/疑难杂症.md)
