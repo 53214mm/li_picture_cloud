@@ -1,0 +1,57 @@
+﻿# 需求010：在本机打包并部署到服务器（Windows PowerShell 5.1 可用）。
+# 用法：在仓库根目录执行  .\deploy\package.ps1 -Target test
+#
+# 做的事：检查当前分支和远端一致 → 本地打 jar 和前端 dist → 上传到服务器 → 调用服务器上的 deploy.sh。
+# 测试不在这里跑：代码推到 test 后 GitHub Actions 已经跑过完整 CI，确认 CI 通过后再执行本脚本。
+param(
+    [ValidateSet('test')]
+    [string]$Target = 'test',
+    [string]$Server = 'root@82.156.66.244',
+    [string]$Key = 'G:\腾讯云服务器秘钥\54132mm.pem'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
+function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what 失败（退出码 $LASTEXITCODE）" } }
+
+Step "检查分支"
+$branch = (git rev-parse --abbrev-ref HEAD).Trim()
+if ($branch -ne $Target) { throw "当前在 $branch 分支，部署 $Target 要先 git checkout $Target" }
+if (git status --porcelain --untracked-files=no) { throw "有未提交的改动，先提交或还原" }
+git fetch -q origin $Target; Check 'git fetch'
+$local = (git rev-parse HEAD).Trim()
+$remote = (git rev-parse "origin/$Target").Trim()
+if ($local -ne $remote) { throw "本地 $Target 和 origin/$Target 不一致，先 git pull 或 git push" }
+$version = $local.Substring(0, 12)
+
+Step "打包后端（跳过测试，CI 已经跑过）"
+& .\mvnw.cmd -B -q -DskipTests package; Check 'mvnw package'
+$jar = Get-ChildItem target\li-picture-cloud-*.jar | Where-Object { $_.Name -notlike '*.original' } | Select-Object -First 1
+
+Step "打包前端"
+Push-Location li-picture-cloud-frontend
+try {
+    npm ci --no-audit --no-fund | Out-Null; Check 'npm ci'
+    $env:VITE_COMPANION_ENABLED = 'true'
+    npm run build | Out-Null; Check 'npm run build'
+} finally {
+    Remove-Item Env:VITE_COMPANION_ENABLED -ErrorAction SilentlyContinue
+    Pop-Location
+}
+$out = Join-Path $root 'target\deploy'
+New-Item -ItemType Directory -Force $out | Out-Null
+tar -czf "$out\dist.tar.gz" -C li-picture-cloud-frontend\dist .; Check 'tar'
+Copy-Item $jar.FullName "$out\app.jar" -Force
+Copy-Item li-picture-cloud-frontend\nginx.conf "$out\nginx.conf" -Force
+Set-Content -Path "$out\VERSION" -Value $version -NoNewline -Encoding ascii
+
+Step "上传到服务器"
+$remoteDir = "/opt/lipicturecloud-$Target/artifacts"
+ssh -i $Key $Server "mkdir -p $remoteDir"; Check 'ssh mkdir'
+scp -i $Key "$out\app.jar" "$out\dist.tar.gz" "$out\nginx.conf" "$out\VERSION" "${Server}:$remoteDir/"; Check 'scp'
+
+Step "服务器部署"
+ssh -i $Key $Server "/opt/lipicturecloud-$Target/deploy.sh $Target"; Check 'deploy.sh'
+Step "完成：$Target 已部署版本 $version"

@@ -2,8 +2,8 @@
 # 服务器内存紧张，所以不单独起 MySQL / Redis，而是复用线上的 lipicturecloud-mysql 和 lipicturecloud-redis，数据靠下面几项隔开：
 #   - MySQL：单独的库 li_picture_cloud_test 和单独的账号，只授权这个库
 #   - Redis：单独的库号（REDIS_DATABASE=14，线上是 15），单独的 Session 前缀和协同频道（Pub/Sub 不分库号）
-# 镜像由 GitHub Actions 构建（.github/workflows/ci.yml 的 images job），服务器只拉取，不在本机构建。
-# 用法：把本文件放到服务器 /opt/lipicturecloud-test/compose.yaml，同目录下放 .env（参考 .env.example），再执行 deploy/deploy.sh test。
+# 镜像由本地 deploy/package.ps1 打包上传后，服务器上的 deploy.sh 用现成基础镜像构建（只做 COPY），不从镜像仓库拉取。
+# 用法：把本文件放到服务器 /opt/lipicturecloud-test/compose.yaml，同目录下放 .env（参考 .env.example），之后每次部署在本地执行 .\deploy\package.ps1 -Target test。
 
 name: lipicturecloud-test
 
@@ -15,7 +15,7 @@ x-logging: &default-logging
 
 services:
   backend:
-    image: ghcr.io/53214mm/lipicturecloud-backend:${IMAGE_TAG:-test}
+    image: lipicturecloud-test-backend:current
     container_name: lipicturecloud-test-backend
     restart: unless-stopped
     env_file: .env
@@ -37,7 +37,7 @@ services:
     logging: *default-logging
 
   web:
-    image: ghcr.io/53214mm/lipicturecloud-web:${IMAGE_TAG:-test}
+    image: lipicturecloud-test-web:current
     container_name: lipicturecloud-test-web
     restart: unless-stopped
     depends_on:
