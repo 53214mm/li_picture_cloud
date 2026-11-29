@@ -37,7 +37,7 @@ spring:
   # Redis 配置
   data:
     redis:
-      database: 15
+      database: ${REDIS_DATABASE:15}
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:6379}
       timeout: 5000
