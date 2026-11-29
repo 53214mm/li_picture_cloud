@@ -1,11 +1,13 @@
 package com.li.lipicturecloud.deployment;
 
 import org.junit.jupiter.api.Test;
+import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,6 +28,20 @@ class DeploymentArtifactsTest {
 
         assertThat(dockerfile).contains("node:22", "npm ci", "npm run build", "nginx:1.27-alpine");
         assertThat(nginx).contains("try_files $uri $uri/ /index.html", "location /assets/");
+    }
+
+    /** bug002：Cookie 安全属性必须写在 Spring Boot 真正读取的 server.servlet.session.cookie 下。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void productionSessionCookieSettingsLiveWhereSpringBootReadsThem() throws IOException {
+        Map<String, Object> yaml = new Yaml().load(read("src/main/resources/application-prod.yaml"));
+        Map<String, Object> cookie = (Map<String, Object>) ((Map<String, Object>) ((Map<String, Object>)
+                ((Map<String, Object>) yaml.get("server")).get("servlet")).get("session")).get("cookie");
+        assertThat(cookie).containsEntry("secure", "${SESSION_COOKIE_SECURE:true}")
+                .containsEntry("http-only", true)
+                .containsEntry("same-site", "lax");
+        Map<String, Object> session = (Map<String, Object>) ((Map<String, Object>) yaml.get("spring")).get("session");
+        assertThat(session).doesNotContainKey("cookie");
     }
 
     @Test
