@@ -14,6 +14,12 @@ $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# Windows 自带的 OpenSSH 会因为私钥文件权限过宽而拒绝使用这个 .pem；Git 自带的 ssh/scp 不检查这一点，所以优先用它。
+$gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git).Source)
+$sshExe = Join-Path $gitRoot 'usrin\ssh.exe'
+$scpExe = Join-Path $gitRoot 'usrin\scp.exe'
+if (-not (Test-Path $sshExe)) { $sshExe = 'ssh'; $scpExe = 'scp' }
+
 function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what 失败（退出码 $LASTEXITCODE）" } }
 
@@ -50,9 +56,9 @@ Set-Content -Path "$out\VERSION" -Value $version -NoNewline -Encoding ascii
 
 Step "上传到服务器"
 $remoteDir = "/opt/lipicturecloud-$Target/artifacts"
-ssh -i $Key $Server "mkdir -p $remoteDir"; Check 'ssh mkdir'
-scp -i $Key "$out\app.jar" "$out\dist.tar.gz" "$out\nginx.conf" "$out\VERSION" "${Server}:$remoteDir/"; Check 'scp'
+& $sshExe -i $Key $Server "mkdir -p $remoteDir"; Check 'ssh mkdir'
+& $scpExe -i $Key "$out\app.jar" "$out\dist.tar.gz" "$out\nginx.conf" "$out\VERSION" "${Server}:$remoteDir/"; Check 'scp'
 
 Step "服务器部署"
-ssh -i $Key $Server "/opt/lipicturecloud-$Target/deploy.sh $Target"; Check 'deploy.sh'
+& $sshExe -i $Key $Server "/opt/lipicturecloud-$Target/deploy.sh $Target"; Check 'deploy.sh'
 Step "完成：$Target 已部署版本 $version"
