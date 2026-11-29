@@ -64,12 +64,6 @@ public class CompanionMemoryRecall {
         return recallInternal(query, usable, companionId, subjectId, limit, recentUserQueries, true);
     }
 
-    /** Observation never probes, synchronizes or queries the paid vector index. */
-    public MemoryRecall recallLocally(String query, List<CompanionMemory> usable, long companionId, long subjectId,
-                                      int limit, List<String> recentUserQueries) {
-        return recallInternal(query, usable, companionId, subjectId, limit, recentUserQueries, false);
-    }
-
     private MemoryRecall recallInternal(String query, List<CompanionMemory> usable, long companionId, long subjectId,
                                         int limit, List<String> recentUserQueries, boolean useVector) {
         Objects.requireNonNull(query, "query");
