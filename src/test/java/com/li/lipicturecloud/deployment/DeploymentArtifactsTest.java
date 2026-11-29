@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -115,6 +116,7 @@ class DeploymentArtifactsTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void composeKeepsEveryProjectServiceInternalAndResourceLimited() throws IOException {
         String compose = read("compose.yaml");
 
@@ -132,7 +134,16 @@ class DeploymentArtifactsTest {
                 "/docker-entrypoint-initdb.d/03-space.sql:ro",
                 "max-size: 10m",
                 "max-file: 3");
-        assertThat(compose).doesNotContain("ports:");
+        // 不能有对公网开放的端口；只允许 MySQL 绑定服务器本机（127.0.0.1），供 SSH 隧道里的 DataGrip 使用（需求009）
+        Map<String, Object> services = (Map<String, Object>) ((Map<String, Object>) new Yaml().load(compose)).get("services");
+        services.forEach((name, definition) -> {
+            Object ports = ((Map<String, Object>) definition).get("ports");
+            if (ports == null) {
+                return;
+            }
+            assertThat(name).as("只有 mysql 可以绑定本机端口").isEqualTo("mysql");
+            assertThat((List<String>) ports).containsExactly("127.0.0.1:13306:3306");
+        });
     }
 
     @Test
