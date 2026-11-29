@@ -16,8 +16,8 @@ Set-Location $root
 
 # Windows 自带的 OpenSSH 会因为私钥文件权限过宽而拒绝使用这个 .pem；Git 自带的 ssh/scp 不检查这一点，所以优先用它。
 $gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git).Source)
-$sshExe = Join-Path $gitRoot 'usrin\ssh.exe'
-$scpExe = Join-Path $gitRoot 'usrin\scp.exe'
+$sshExe = Join-Path $gitRoot 'usr\bin\ssh.exe'
+$scpExe = Join-Path $gitRoot 'usr\bin\scp.exe'
 if (-not (Test-Path $sshExe)) { $sshExe = 'ssh'; $scpExe = 'scp' }
 
 function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
