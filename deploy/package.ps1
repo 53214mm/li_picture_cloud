@@ -1,10 +1,10 @@
 ﻿# 需求010：在本机打包并部署到服务器（Windows PowerShell 5.1 可用）。
-# 用法：在仓库根目录执行  .\deploy\package.ps1 -Target test
+# 用法：在仓库根目录执行  .\deploy\package.ps1 -Target test   或   -Target prod（要先切到 main 分支）
 #
 # 做的事：检查当前分支和远端一致 → 本地打 jar 和前端 dist → 上传到服务器 → 调用服务器上的 deploy.sh。
 # 测试不在这里跑：代码推到 test 后 GitHub Actions 已经跑过完整 CI，确认 CI 通过后再执行本脚本。
 param(
-    [ValidateSet('test')]
+    [ValidateSet('test', 'prod')]
     [string]$Target = 'test',
     [string]$Server = 'root@82.156.66.244',
     [string]$Key = 'G:\腾讯云服务器秘钥\54132mm.pem'
@@ -24,13 +24,14 @@ function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what 失败（退出码 $LASTEXITCODE）" } }
 
 Step "检查分支"
+$expected = if ($Target -eq 'prod') { 'main' } else { $Target }
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
-if ($branch -ne $Target) { throw "当前在 $branch 分支，部署 $Target 要先 git checkout $Target" }
+if ($branch -ne $expected) { throw "当前在 $branch 分支，部署 $Target 要先 git checkout $expected" }
 if (git status --porcelain --untracked-files=no) { throw "有未提交的改动，先提交或还原" }
-git fetch -q origin $Target; Check 'git fetch'
+git fetch -q origin $expected; Check 'git fetch'
 $local = (git rev-parse HEAD).Trim()
-$remote = (git rev-parse "origin/$Target").Trim()
-if ($local -ne $remote) { throw "本地 $Target 和 origin/$Target 不一致，先 git pull 或 git push" }
+$remote = (git rev-parse "origin/$expected").Trim()
+if ($local -ne $remote) { throw "本地 $expected 和 origin/$expected 不一致，先 git pull 或 git push" }
 $version = $local.Substring(0, 12)
 
 Step "打包后端（跳过测试，CI 已经跑过）"
@@ -55,10 +56,11 @@ Copy-Item li-picture-cloud-frontend\nginx.conf "$out\nginx.conf" -Force
 Set-Content -Path "$out\VERSION" -Value $version -NoNewline -Encoding ascii
 
 Step "上传到服务器"
-$remoteDir = "/opt/lipicturecloud-$Target/artifacts"
+$appDir = if ($Target -eq 'prod') { '/opt/lipicturecloud' } else { "/opt/lipicturecloud-$Target" }
+$remoteDir = "$appDir/artifacts"
 & $sshExe -i $Key $Server "mkdir -p $remoteDir"; Check 'ssh mkdir'
 & $scpExe -i $Key "$out\app.jar" "$out\dist.tar.gz" "$out\nginx.conf" "$out\VERSION" "${Server}:$remoteDir/"; Check 'scp'
 
 Step "服务器部署"
-& $sshExe -i $Key $Server "/opt/lipicturecloud-$Target/deploy.sh $Target"; Check 'deploy.sh'
+& $sshExe -i $Key $Server "$appDir/deploy.sh $Target"; Check 'deploy.sh'
 Step "完成：$Target 已部署版本 $version"

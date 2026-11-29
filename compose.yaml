@@ -22,6 +22,9 @@ services:
       - --innodb-buffer-pool-size=128M
       - --max-connections=50
       - --performance-schema=OFF
+    # 只监听服务器本机，供 DataGrip 通过 SSH 隧道连接（需求009），公网访问不到
+    ports:
+      - "127.0.0.1:13306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./sql/user.sql:/docker-entrypoint-initdb.d/01-user.sql:ro
