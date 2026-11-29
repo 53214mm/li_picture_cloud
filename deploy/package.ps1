@@ -9,7 +9,8 @@ param(
     [string]$Server = 'root@82.156.66.244',
     [string]$Key = 'G:\腾讯云服务器秘钥\54132mm.pem'
 )
-$ErrorActionPreference = 'Stop'
+# 不用 Stop：PowerShell 5.1 会把 npm、mvn 写到 stderr 的普通警告当成错误。成败一律看退出码（Check）。
+$ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
