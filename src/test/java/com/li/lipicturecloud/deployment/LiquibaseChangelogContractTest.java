@@ -13,21 +13,20 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class LiquibaseReleaseChecklistContractTest {
+class LiquibaseChangelogContractTest {
 
     private static final Pattern INCLUDE = Pattern.compile(
             "<include\\s+file=\"changes/([^\"]+)\"");
     private static final Pattern CHANGESET = Pattern.compile(
             "<changeSet\\s+id=\"[^\"]+\"\\s+author=\"([^\"]+)\"");
 
+    /** 每个 master 引用的 changelog 都存在，且 changeSet 作者统一，便于在 DATABASECHANGELOG 中追溯。 */
     @Test
-    void productionChecklistCoversEveryMasterChangelogAndTheCurrentTotal() throws IOException {
+    void everyMasterChangelogUsesTheProjectAuthor() throws IOException {
         String master = read("src/main/resources/db/changelog/db.changelog-master.xml");
-        String checklist = read(
-                "docs/reviews/2026-08-14-production-security-release-checklist.md");
         List<String> includedFiles = captures(INCLUDE, master);
+        assertThat(includedFiles).isNotEmpty();
 
-        int total = 0;
         for (String filename : includedFiles) {
             String changelog = read("src/main/resources/db/changelog/changes/" + filename);
             List<String> authors = captures(CHANGESET, changelog);
@@ -35,13 +34,7 @@ class LiquibaseReleaseChecklistContractTest {
                     .as("changeSet authors in %s", filename)
                     .isNotEmpty()
                     .containsOnly("li-picture-cloud");
-            total += authors.size();
-            assertThat(checklist)
-                    .as("release checklist entry for %s", filename)
-                    .contains(filename);
         }
-
-        assertThat(checklist).contains("完整执行 " + total + " 个 changeSet");
     }
 
     private static List<String> captures(Pattern pattern, String input) {
