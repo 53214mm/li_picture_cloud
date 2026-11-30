@@ -1,0 +1,59 @@
+# 测试环境（需求008）：test.lipicturecloud.com
+# 服务器内存紧张，所以不单独起 MySQL / Redis，而是复用线上的 lipicturecloud-mysql 和 lipicturecloud-redis，数据靠下面几项隔开：
+#   - MySQL：单独的库 li_picture_cloud_test 和单独的账号，只授权这个库
+#   - Redis：单独的库号（REDIS_DATABASE=14，线上是 15），单独的 Session 前缀和协同频道（Pub/Sub 不分库号）
+# 镜像由本地 deploy/package.ps1 打包上传后，服务器上的 deploy.sh 用现成基础镜像构建（只做 COPY），不从镜像仓库拉取。
+# 用法：把本文件放到服务器 /opt/lipicturecloud-test/compose.yaml，同目录下放 .env（参考 .env.example），之后每次部署在本地执行 .\deploy\package.ps1 -Target test。
+
+name: lipicturecloud-test
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  backend:
+    image: lipicturecloud-test-backend:current
+    container_name: lipicturecloud-test-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      JAVA_TOOL_OPTIONS: -Xms96m -Xmx320m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
+      MYSQL_HOST: lipicturecloud-mysql
+      MYSQL_PORT: 3306
+      REDIS_HOST: lipicturecloud-redis
+      REDIS_PORT: 6379
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8124"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+    mem_limit: 512m
+    networks: [app]
+    logging: *default-logging
+
+  web:
+    image: lipicturecloud-test-web:current
+    container_name: lipicturecloud-test-web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    mem_limit: 32m
+    networks: [app]
+    logging: *default-logging
+
+networks:
+  app:
+    name: lipicturecloud
+    external: true

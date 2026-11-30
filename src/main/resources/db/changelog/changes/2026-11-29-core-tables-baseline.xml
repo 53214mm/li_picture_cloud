@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  优化004：把原来由 sql/*.sql 手工创建的四张老表收进 Liquibase。
+  已有库（本地、线上）里这些表已经存在，前置条件不满足时只标记为已执行（MARK_RAN），不改动现有结构和数据；
+  全新的 MySQL 库由这里建表，结构等于 sql/ 下建表语句加上后续所有 ALTER 的结果。
+  只对 MySQL 生效：H2 测试库仍由各自的测试 schema 脚本建表。
+-->
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.24.xsd">
+
+    <changeSet id="20261129-baseline-user" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN"><not><tableExists tableName="user"/></not></preConditions>
+        <sql><![CDATA[
+create table user
+(
+    id           bigint auto_increment comment 'id' primary key,
+    userAccount  varchar(256)                           not null comment '账号',
+    userPassword varchar(512)                           not null comment '密码',
+    userName     varchar(256)                           null comment '用户昵称',
+    userAvatar   varchar(1024)                          null comment '用户头像',
+    userProfile  varchar(512)                           null comment '用户简介',
+    userRole     varchar(256) default 'user'            not null comment '用户角色：user/admin',
+    editTime     datetime     default CURRENT_TIMESTAMP not null comment '编辑时间',
+    createTime   datetime     default CURRENT_TIMESTAMP not null comment '创建时间',
+    updateTime   datetime     default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    isDelete     tinyint      default 0                 not null comment '是否删除',
+    UNIQUE KEY uk_userAccount (userAccount),
+    INDEX idx_userName (userName)
+) comment '用户' collate = utf8mb4_unicode_ci
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-baseline-space" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN"><not><tableExists tableName="space"/></not></preConditions>
+        <sql><![CDATA[
+create table space
+(
+    id         bigint auto_increment comment 'id' primary key,
+    spaceName  varchar(128)                       null comment '空间名称',
+    spaceLevel int      default 0                 null comment '空间级别：0-普通版 1-专业版 2-旗舰版',
+    maxSize    bigint   default 0                 null comment '空间图片的最大总大小',
+    maxCount   bigint   default 0                 null comment '空间图片的最大数量',
+    totalSize  bigint   default 0                 null comment '当前空间下图片的总大小',
+    totalCount bigint   default 0                 null comment '当前空间下的图片数量',
+    userId     bigint                             not null comment '创建用户 id',
+    createTime datetime default CURRENT_TIMESTAMP not null comment '创建时间',
+    editTime   datetime default CURRENT_TIMESTAMP not null comment '编辑时间',
+    updateTime datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    isDelete   tinyint  default 0                 not null comment '是否删除',
+    spaceType  int      default 0                 not null comment '空间类型：0-私有 1-团队',
+    index idx_userId (userId),
+    index idx_spaceName (spaceName),
+    index idx_spaceLevel (spaceLevel),
+    index idx_spaceType (spaceType)
+) comment '空间' collate = utf8mb4_unicode_ci
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-baseline-picture" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN"><not><tableExists tableName="picture"/></not></preConditions>
+        <sql><![CDATA[
+create table picture
+(
+    id            bigint auto_increment comment 'id' primary key,
+    url           varchar(512)                       not null comment '图片 url',
+    name          varchar(128)                       not null comment '图片名称',
+    introduction  varchar(512)                       null comment '简介',
+    category      varchar(64)                        null comment '分类',
+    tags          varchar(512)                       null comment '标签（JSON 数组）',
+    picSize       bigint                             null comment '图片体积',
+    picWidth      int                                null comment '图片宽度',
+    picHeight     int                                null comment '图片高度',
+    picScale      double                             null comment '图片宽高比例',
+    picFormat     varchar(32)                        null comment '图片格式',
+    userId        bigint                             not null comment '创建用户 id',
+    createTime    datetime default CURRENT_TIMESTAMP not null comment '创建时间',
+    editTime      datetime default CURRENT_TIMESTAMP not null comment '编辑时间',
+    updateTime    datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    isDelete      tinyint  default 0                 not null comment '是否删除',
+    reviewStatus  int      default 0                 not null comment '审核状态：0-待审核; 1-通过; 2-拒绝',
+    reviewMessage varchar(512)                       null comment '审核信息',
+    reviewerId    bigint                             null comment '审核人 ID',
+    reviewTime    datetime                           null comment '审核时间',
+    thumbnailUrl  varchar(512)                       null comment '缩略图 url',
+    originalUrl   varchar(512)                       null comment '原图 url（原始格式，用于下载）',
+    spaceId       bigint                             null comment '空间 id（为空表示公共空间）',
+    INDEX idx_name (name),
+    INDEX idx_introduction (introduction),
+    INDEX idx_category (category),
+    INDEX idx_tags (tags),
+    INDEX idx_userId (userId),
+    INDEX idx_reviewStatus (reviewStatus),
+    INDEX idx_spaceId (spaceId)
+) comment '图片' collate = utf8mb4_unicode_ci
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+
+    <changeSet id="20261129-baseline-space-user" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN"><not><tableExists tableName="space_user"/></not></preConditions>
+        <sql><![CDATA[
+create table space_user
+(
+    id         bigint auto_increment comment 'id' primary key,
+    spaceId    bigint                                 not null comment '空间 id',
+    userId     bigint                                 not null comment '用户 id',
+    spaceRole  varchar(128) default 'viewer'          null comment '空间角色：viewer/editor/admin',
+    createTime datetime     default CURRENT_TIMESTAMP not null comment '创建时间',
+    updateTime datetime     default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    UNIQUE KEY uk_spaceId_userId (spaceId, userId),
+    INDEX idx_spaceId (spaceId),
+    INDEX idx_userId (userId)
+) comment '空间用户关联' collate = utf8mb4_unicode_ci
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+</databaseChangeLog>

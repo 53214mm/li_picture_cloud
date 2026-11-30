@@ -19,10 +19,16 @@ spring:
   session:
     redis:
       namespace: ${SESSION_REDIS_NAMESPACE:lipicturecloud:session:v1}
-    cookie:
-      secure: ${SESSION_COOKIE_SECURE:true}
-      http-only: true
-      same-site: lax
+
+# Spring Session 的 Cookie 由 server.servlet.session.cookie 控制。
+# 以前写在 spring.session.cookie 下，那不是 Spring Boot 的配置项，所以从来没有生效过（bug002）。
+server:
+  servlet:
+    session:
+      cookie:
+        secure: ${SESSION_COOKIE_SECURE:true}
+        http-only: true
+        same-site: lax
 
 mxai:
   api-key: ${MXAI_API_KEY}

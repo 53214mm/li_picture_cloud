@@ -16,37 +16,6 @@
         </div>
       </div>
 
-      <!-- 以图搜图 -->
-      <details class="batch-panel">
-        <summary class="batch-toggle">🔍 以图搜图（Bing）</summary>
-        <div class="batch-form">
-          <p class="form-hint">粘贴图片 URL，Bing 将搜索视觉相似的图片并返回结果。</p>
-          <div class="batch-row">
-            <input v-model="searchImageUrl" class="input" placeholder="粘贴图片 URL" style="flex:1" @keyup.enter="handleSearchImage" />
-            <button class="btn btn-primary btn-sm" @click="handleSearchImage" :disabled="searching">
-              {{ searching ? '搜索中…' : '搜索' }}
-            </button>
-          </div>
-          <div v-if="searchError" class="form-error">{{ searchError }}</div>
-          <!-- 搜索结果 -->
-          <div v-if="searchResults.length" class="search-results">
-            <div class="result-header">
-              <span>找到 {{ searchResults.length }} 张相似图片</span>
-              <button class="btn btn-outline btn-sm" @click="searchResults = []">清除</button>
-            </div>
-            <div class="result-grid">
-              <div v-for="(img, idx) in searchResults" :key="idx" class="result-card">
-                <img :src="img.thumbUrl" :alt="idx + 1" class="result-thumb" />
-                <div class="result-actions">
-                  <button class="btn-sm-text primary" @click="uploadSearchResult(img)">上传</button>
-                  <a :href="img.fromUrl" target="_blank" rel="noopener noreferrer" class="btn-sm-text">来源</a>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
-
       <!-- 批量抓取 -->
       <details class="batch-panel">
         <summary class="batch-toggle">🔍 从必应批量抓取图片</summary>
@@ -144,8 +113,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { listPictureByPage, reviewPicture, deletePicture, getPictureTagCategory, uploadPictureByBatch, getImageSearchUrl } from '@/api/picture'
-import request from '@/api/request'
+import { listPictureByPage, reviewPicture, deletePicture, getPictureTagCategory, uploadPictureByBatch } from '@/api/picture'
 import { formatDate } from '@/utils/date'
 
 const router = useRouter()
@@ -196,47 +164,6 @@ function goPage(page) {
   query.current = page
   jumpPage.value = null
   loadPictures()
-}
-
-// 以图搜图
-const searchImageUrl = ref('')
-const searching = ref(false)
-const searchError = ref('')
-const searchResults = ref([])
-
-async function handleSearchImage() {
-  searchError.value = ''
-  searchResults.value = []
-  if (!searchImageUrl.value.trim()) {
-    searchError.value = '请输入图片 URL'
-    return
-  }
-  searching.value = true
-  try {
-    const results = await getImageSearchUrl(searchImageUrl.value.trim())
-    searchResults.value = results || []
-    if (searchResults.value.length === 0) {
-      searchError.value = '未找到相似图片'
-    }
-  } catch (e) {
-    searchError.value = e.message || '搜索失败'
-  } finally {
-    searching.value = false
-  }
-}
-
-async function uploadSearchResult(img) {
-  if (!img.fromUrl) return
-  try {
-    await request.post('/picture/upload/url', {
-      fileUrl: img.fromUrl,
-      picName: '以图搜图结果'
-    })
-    alert('上传成功！等待审核后可见')
-    loadPictures()
-  } catch (e) {
-    alert(e.message || '上传失败')
-  }
 }
 
 // 批量抓取
@@ -435,7 +362,6 @@ function reviewLabel(s) {
   .batch-row, .toolbar { align-items: stretch; flex-direction: column; }
   .batch-row .input, .toolbar .input { max-width: none !important; }
   .date-sep { display: none; }
-  .result-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table, .table tbody, .table tr, .table td { display: block; width: 100%; }
   .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .table tr { margin-bottom: 1rem; padding: 0.5rem 1rem; border: 2px solid var(--gray-200); }
