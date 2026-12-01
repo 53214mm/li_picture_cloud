@@ -284,9 +284,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         // 对象列表 => 封装对象列表
         List<PictureVO> pictureVOList = pictureList.stream().map(PictureVO::objToVo).collect(Collectors.toList());
-        Map<Long, String> statuses = recallAssets.statusByPictureIds(pictureList.stream()
-                .filter(p -> p.getSpaceId() != null).map(Picture::getId).toList());
-        pictureVOList.forEach(vo -> vo.setRecallStatus(statuses.get(vo.getId())));
+        refreshRecallStatuses(pictureVOList);
         // 1. 关联查询用户信息
         Set<Long> userIdSet = pictureList.stream().map(Picture::getUserId).collect(Collectors.toSet());
         Map<Long, List<User>> userIdUserListMap = userService.listByIds(userIdSet).stream()
@@ -302,6 +300,17 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         });
         pictureVOPage.setRecords(pictureVOList);
         return pictureVOPage;
+    }
+
+    @Override
+    public void refreshRecallStatuses(List<PictureVO> pictures) {
+        List<Long> spacePictureIds = pictures.stream()
+                .filter(picture -> picture.getSpaceId() != null)
+                .map(PictureVO::getId)
+                .toList();
+        Map<Long, String> statuses = spacePictureIds.isEmpty() ? Map.of()
+                : recallAssets.statusByPictureIds(spacePictureIds);
+        pictures.forEach(picture -> picture.setRecallStatus(statuses.get(picture.getId())));
     }
 
     @Override

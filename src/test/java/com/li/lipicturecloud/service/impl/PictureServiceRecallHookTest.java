@@ -1,5 +1,15 @@
 package com.li.lipicturecloud.service.impl;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.li.lipicturecloud.controller.PictureController;
+import com.li.lipicturecloud.model.dto.picture.PictureQueryRequest;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.li.lipicturecloud.application.recall.RecallAssets;
 import com.li.lipicturecloud.manager.auth.SpaceAuthorizationAccessService;
@@ -27,6 +37,8 @@ import static org.mockito.Mockito.*;
 @Sql("classpath:e2e-schema.sql")
 @Transactional
 class PictureServiceRecallHookTest {
+    @Autowired PictureController controller;
+    @MockitoBean StringRedisTemplate redis;
     @Autowired PictureService pictures;
     @Autowired SpaceService spaces;
     @MockitoBean FilePictureUpload files;
@@ -69,6 +81,31 @@ class PictureServiceRecallHookTest {
         long copied=pictures.copyPictureToSpace(id,other,user).getId();
         assertThat(copied).isNotEqualTo(id);
         verify(hooks).pictureStored(eq(copied),eq(other),eq(71L),any(),eq(16),eq(9),eq(false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    void warmSpaceListReflectsTheWorkersLatestStatus(boolean redisHit) {
+        long id = upload(null);
+        var query = new PictureQueryRequest();
+        query.setSpaceId(space);
+        var payload = new AtomicReference<String>();
+        ValueOperations<String,String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenAnswer(call -> payload.get());
+        doAnswer(call -> { payload.set(call.getArgument(1)); return null; })
+                .when(values).set(anyString(), anyString(), anyLong(), eq(TimeUnit.SECONDS));
+        when(hooks.statusByPictureIds(List.of(id))).thenReturn(Map.of(id,"FAILED"));
+        assertThat(controller.listPictureVOByPageWithCache(query,null).getData()
+                .getRecords().getFirst().getRecallStatus()).isEqualTo("FAILED");
+        assertThat(payload.get()).isNotNull();
+        if (redisHit) {
+            ((Cache<?,?>) ReflectionTestUtils.getField(controller, "LOCAL_CACHE")).invalidateAll();
+        }
+        when(hooks.statusByPictureIds(List.of(id))).thenReturn(Map.of(id,"READY"));
+        assertThat(controller.listPictureVOByPageWithCache(query,null).getData()
+                .getRecords().getFirst().getRecallStatus()).isEqualTo("READY");
     }
 
     @Test void pageLoadsStatusesInOneBatch() {
