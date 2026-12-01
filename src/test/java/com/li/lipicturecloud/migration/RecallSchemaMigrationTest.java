@@ -44,10 +44,11 @@ class RecallSchemaMigrationTest {
                 // 一条素材同一页只能有一段
                 assertThatThrownBy(() -> s.execute("INSERT INTO asset_segment (id, assetId, pageNo, model, promptVersion)"
                         + " VALUES (2, 1, 1, 'm', 'v')")).isInstanceOf(SQLException.class);
-                try (ResultSet rs = s.executeQuery("SELECT attempts, nextAttemptAt FROM asset WHERE id = 1")) {
+                try (ResultSet rs = s.executeQuery("SELECT attempts, nextAttemptAt, claimToken FROM asset WHERE id = 1")) {
                     assertThat(rs.next()).isTrue();
                     assertThat(rs.getInt(1)).isZero();
                     assertThat(rs.getTimestamp(2)).isNotNull();
+                    assertThat(rs.getString(3)).isNull();
                 }
             }
         }
