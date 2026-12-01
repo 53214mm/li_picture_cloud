@@ -53,6 +53,11 @@ const routes = [
     component: () => import('@/views/MySpaceView.vue')
   },
   {
+    path: '/recall',
+    name: 'recall',
+    component: () => import('@/views/RecallView.vue')
+  },
+  {
     path: '/space/:id',
     name: 'space-detail',
     component: () => import('@/views/SpaceDetailView.vue')
