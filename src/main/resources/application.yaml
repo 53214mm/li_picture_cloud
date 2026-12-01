@@ -79,6 +79,21 @@ springdoc:
     - /actuator/**
 
 app:
+  recall:
+    # 截图找回总开关（需求013 / 016）。关闭时上传不登记素材、找图接口返回"未开启"。
+    enabled: ${RECALL_ENABLED:false}
+    chat-endpoint: ${RECALL_CHAT_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}
+    embedding-endpoint: ${RECALL_EMBEDDING_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings}
+    api-key: ${DASHSCOPE_API_KEY:}
+    understand-model: ${RECALL_UNDERSTAND_MODEL:qwen3.8-flash}
+    pick-model: ${RECALL_PICK_MODEL:qwen3.8-flash}
+    embedding-model: ${RECALL_EMBEDDING_MODEL:qwen3.7-text-embedding}
+    dimensions: 1024
+    understand-timeout: ${RECALL_UNDERSTAND_TIMEOUT:90s}
+    pick-timeout: ${RECALL_PICK_TIMEOUT:25s}
+    workers: ${RECALL_WORKERS:2}
+    daily-understand-limit: ${RECALL_DAILY_UNDERSTAND_LIMIT:3000}
+    daily-search-limit: ${RECALL_DAILY_SEARCH_LIMIT:200}
   ai:
     mcp:
       # AI 助手可调用的 MCP 工具（逗号分隔，例如 generate_image,get_task_status）；留空则一个都不放行。

@@ -31,3 +31,8 @@ pgvector:
 
 mxai:
   api-key: ${MXAI_API_KEY:}
+
+app:
+  recall:
+    # 本地要先 docker compose -f compose.pgvector.yaml up -d
+    enabled: ${RECALL_ENABLED:true}

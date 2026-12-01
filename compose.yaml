@@ -62,6 +62,30 @@ services:
     networks: [app]
     logging: *default-logging
 
+  pgvector:
+    image: pgvector/pgvector:pg16
+    container_name: lipicturecloud-pgvector
+    restart: unless-stopped
+    # 小内存配置：每个用户只有几千段，精确扫描，不需要大缓存（需求024 总体设计 §6）
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "work_mem=4MB",
+              "-c", "max_connections=30", "-c", "effective_cache_size=128MB"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PGVECTOR_SUPERUSER_PASSWORD:?PGVECTOR_SUPERUSER_PASSWORD is required}
+      PGVECTOR_PROD_PASSWORD: ${PGVECTOR_PASSWORD:?PGVECTOR_PASSWORD is required}
+      PGVECTOR_TEST_PASSWORD: ${PGVECTOR_TEST_PASSWORD:?PGVECTOR_TEST_PASSWORD is required}
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+      - ./deploy/pgvector/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    networks: [app]
+    logging: *default-logging
+
   backend:
     build:
       context: .
@@ -70,6 +94,10 @@ services:
     container_name: lipicturecloud-backend
     restart: unless-stopped
     environment:
+      PGVECTOR_URL: ${PGVECTOR_URL:-jdbc:postgresql://pgvector:5432/lipicturecloud}
+      PGVECTOR_USERNAME: ${PGVECTOR_USERNAME:-lipicturecloud}
+      PGVECTOR_PASSWORD: ${PGVECTOR_PASSWORD:?PGVECTOR_PASSWORD is required}
+      RECALL_ENABLED: ${RECALL_ENABLED:-false}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       JAVA_TOOL_OPTIONS: -Xms128m -Xmx384m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
       MYSQL_HOST: mysql
@@ -149,6 +177,7 @@ networks:
     name: lipicturecloud
 
 volumes:
+  pgvector_data:
   mysql_data:
     name: lipicturecloud_mysql_data
   redis_data:

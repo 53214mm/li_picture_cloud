@@ -20,6 +20,10 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      PGVECTOR_URL: ${PGVECTOR_URL:?PGVECTOR_URL is required}
+      PGVECTOR_USERNAME: ${PGVECTOR_USERNAME:?PGVECTOR_USERNAME is required}
+      PGVECTOR_PASSWORD: ${PGVECTOR_PASSWORD:?PGVECTOR_PASSWORD is required}
+      RECALL_ENABLED: ${RECALL_ENABLED:?RECALL_ENABLED is required}
       SPRING_PROFILES_ACTIVE: prod
       JAVA_TOOL_OPTIONS: -Xms96m -Xmx320m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
       MYSQL_HOST: lipicturecloud-mysql
