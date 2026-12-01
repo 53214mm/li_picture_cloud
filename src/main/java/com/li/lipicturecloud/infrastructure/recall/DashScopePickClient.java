@@ -1,0 +1,57 @@
+package com.li.lipicturecloud.infrastructure.recall;
+
+import com.li.lipicturecloud.application.recall.PickModel;
+import com.li.lipicturecloud.domain.recall.Understanding;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+
+public class DashScopePickClient implements PickModel {
+    static final String PROMPT_VERSION = "pick-v1";
+    static final String PICK_PROMPT = """
+            你是绫页，在帮用户从他自己的图片里找图。用户只记得一个模糊的印象：
+            「%s」
+
+            下面是检索出来的候选图片，每张都有编号、时间、软件、画面特征、一句话说明和图中文字摘录（文字可能有识别错误）。
+            请挑出最符合的图，最多 3 张，按符合程度从高到低排列；只有一张有把握就只给一张。每张用一句话说明它符合哪一点（例如"黑色终端里有 Communications link failure 报错"），理由要能和图或图中文字对得上。
+            如果没有一张真正符合，就返回空列表，并在 note 里直说没找到，不要硬凑。
+            只输出 JSON：{"picks": [{"id": 编号, "reason": "理由"}], "note": "给用户的一句话"}
+
+            候选：
+            %s""";
+    private static final DateTimeFormatter TIME=DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
+    private final DashScopeChatCaller caller;
+    private final String model;
+    public DashScopePickClient(DashScopeChatCaller caller,String model) {this.caller=caller;this.model=model;}
+
+    @Override public Result pick(String query,List<Candidate> candidates) {
+        var supplied=candidates.stream().limit(20).toList();
+        String lines=supplied.stream().map(this::line).collect(Collectors.joining("\n"));
+        var reply=caller.chat(model,PICK_PROMPT.formatted(query,lines),1200);
+        var raw=reply.content().path("picks");
+        if(!raw.isArray()) throw new IllegalStateException("PICK_PARSE_ERROR");
+        Set<Integer> valid=supplied.stream().map(Candidate::number).collect(Collectors.toSet());
+        Map<Integer,Pick> chosen=new LinkedHashMap<>();
+        for (var item:raw) {
+            var id=item.path("id");
+            if (!id.isIntegralNumber() || !id.canConvertToInt() || !valid.contains(id.asInt())) continue;
+            String reason=item.path("reason").asText("").strip();
+            if (reason.isEmpty()) continue;
+            chosen.putIfAbsent(id.asInt(),new Pick(id.asInt(),reason));
+            if (chosen.size()==3) break;
+        }
+        return new Result(List.copyOf(chosen.values()),reply.content().path("note").asText(""),model,
+                reply.inputTokens(),reply.outputTokens());
+    }
+
+    private String line(Candidate c) {
+        Understanding u=c.understanding();
+        String text=u.text();
+        if(text.codePointCount(0,text.length())>400) text=text.substring(0,text.offsetByCodePoints(0,400));
+        return "[%d] %s｜软件：%s｜画面：%s｜说明：%s｜文字：%s".formatted(c.number(),TIME.format(c.capturedAt()),
+                singleLine(u.app()),singleLine(u.visual()),singleLine(u.summary()),singleLine(text));
+    }
+
+    private String singleLine(String s) { return s.replace('\n',' ').replace('\r',' '); }
+}

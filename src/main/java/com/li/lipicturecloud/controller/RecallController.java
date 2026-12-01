@@ -29,6 +29,24 @@ public class RecallController {
         return ResultUtils.success(true);
     }
 
+    private final org.springframework.beans.factory.ObjectProvider<com.li.lipicturecloud.application.recall.RecallSearchService> searches;
+
+    public record SearchRequest(String query) {}
+
+    @PostMapping("/searches")
+    public BaseResponse<com.li.lipicturecloud.application.recall.RecallSearchService.Created> create(
+            @RequestBody SearchRequest input,HttpServletRequest request) {
+        requireEnabled();
+        return ResultUtils.success(searches.getObject().create(users.getLoginUser(request).getId(),input.query()));
+    }
+
+    @GetMapping("/searches/{id}")
+    public BaseResponse<com.li.lipicturecloud.application.recall.RecallSearchService.Results> get(
+            @PathVariable String id,@RequestParam(defaultValue="one") String view,HttpServletRequest request) {
+        requireEnabled();
+        return ResultUtils.success(searches.getObject().get(users.getLoginUser(request).getId(),id,view));
+    }
+
     private void requireEnabled() {
         ThrowUtils.throwIf(!properties.enabled(),ErrorCode.OPERATION_ERROR,"找图功能暂未开启");
     }

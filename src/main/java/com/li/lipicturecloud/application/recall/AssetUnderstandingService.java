@@ -28,24 +28,38 @@ public class AssetUnderstandingService {
     public void process(long id, String token) {
         Asset a = assets.findById(id).orElse(null);
         if (a == null || a.status() != AssetStatus.PROCESSING || !token.equals(a.claimToken())) return;
-        if (!quota.tryAcquire(RecallQuota.Kind.UNDERSTAND, a.ownerUserId())) {
-            var next = clock.instant().atZone(ZoneId.of("Asia/Shanghai")).plusDays(1).with(LocalTime.of(0,5));
-            assets.markRetry(id,token,"QUOTA",next.toInstant());
+        byte[] jpeg;
+        try {
+            if (!quota.tryAcquire(RecallQuota.Kind.UNDERSTAND, a.ownerUserId())) {
+                var next = clock.instant().atZone(ZoneId.of("Asia/Shanghai")).plusDays(1).with(LocalTime.of(0,5));
+                assets.markRetry(id,token,"QUOTA",next.toInstant());
+                return;
+            }
+            jpeg = images.load(a);
+        } catch (RecallImageSource.GoneException gone) {
+            assets.markDeletingIfClaimed(id,token);
+            return;
+        } catch (UnderstandingModel.RetryableException failure) {
+            retry(a,token,failure.code());
+            return;
+        } catch (RuntimeException failure) {
+            retry(a,token,"SOURCE_ERROR");
             return;
         }
         UnderstandingModel.Result result;
         try {
-            result = model.understand(images.load(a));
-        } catch (RecallImageSource.GoneException gone) {
-            assets.markDeletingIfClaimed(id,token);
-            return;
-        } catch (UnderstandingModel.RetryableException transientFailure) {
-            if (retry(a,token,transientFailure.code())) recordFailure(a,transientFailure.code());
+            result = model.understand(jpeg);
+        } catch (UnderstandingModel.RetryableException failure) {
+            retry(a,token,failure.code());
+            recordFailure(a,failure.code());
             return;
         } catch (IllegalStateException rejected) {
-            if (assets.markFailed(id,token,"MODEL_REJECTED")) recordFailure(a,"MODEL_REJECTED");
+            assets.markFailed(id,token,"MODEL_REJECTED");
+            recordFailure(a,"MODEL_REJECTED");
             return;
         }
+        usage.recordSuccess(a.ownerUserId(),ModelTask.RECALL_UNDERSTANDING,null,ModelProvider.DASHSCOPE,
+                result.model(),CostSource.PLATFORM,new ModelUsageSnapshot(result.inputTokens(),result.outputTokens(),1,null));
         Understanding u = result.understanding();
         Long staged = null;
         try {
@@ -62,12 +76,12 @@ public class AssetUnderstandingService {
                 return;
             }
         } catch (RuntimeException failure) {
-            if (staged != null) retract(staged);
-            retry(a,token,"INDEX_ERROR");
-            return;
+            // READY 可能已提交而回包丢失。无法确认时让读侧过滤孤儿，不能撤回已生效的版本。
+            boolean released = retry(a,token,failure instanceof org.springframework.dao.DataAccessException ? "DB_ERROR" : "INDEX_ERROR");
+            if (staged != null && (released || !assets.existingReadySegments(List.of(staged)).contains(staged))) {
+                retract(staged);
+            }
         }
-        usage.recordSuccess(a.ownerUserId(),ModelTask.RECALL_UNDERSTANDING,null,ModelProvider.DASHSCOPE,
-                result.model(),CostSource.PLATFORM,new ModelUsageSnapshot(result.inputTokens(),result.outputTokens(),1,null));
     }
 
     private void retract(long segmentId) {

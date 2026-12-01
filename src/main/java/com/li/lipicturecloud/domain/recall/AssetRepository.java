@@ -40,6 +40,8 @@ public interface AssetRepository {
 
     /** 只有 status=DELETING 时才删除素材和全部段，返回是否删除。 */
     boolean deleteIfDeleting(long id);
+    /** 锁内复核 DELETING 后清索引，成功才删除素材。 */
+    boolean deleteIfDeleting(long id, Runnable removeIndex);
 
     /** 给检索兜底：返回"段存在、所属素材 READY"的那些段 id。 */
     Set<Long> existingReadySegments(Collection<Long> segmentIds);

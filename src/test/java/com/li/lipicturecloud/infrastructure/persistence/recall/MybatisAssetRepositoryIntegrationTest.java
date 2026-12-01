@@ -160,7 +160,7 @@ class MybatisAssetRepositoryIntegrationTest {
         long id = pending(9);
         assets.claim(id, "t1", NOW, NOW.plusSeconds(60));
         assets.replaceSegmentIfClaimed(id, "t1", CONTENT, "m", "v");
-        assertThat(assets.deleteIfDeleting(id)).isFalse();
+        assertThat(assets.deleteIfDeleting(id, () -> { throw new AssertionError("stale cleanup touched PG"); })).isFalse();
         assertThat(assets.findSegment(id, 1)).isPresent();
         assertThat(assets.findById(id)).isPresent();
     }

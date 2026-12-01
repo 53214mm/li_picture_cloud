@@ -67,6 +67,29 @@ public class RecallConfiguration {
                 ModelUsageService usage, Clock clock,RecallProperties p) {
             return new AssetUnderstandingService(assets,images,model,embedder,index,quota,usage,clock,p.understandModel());
         }
+        @Bean(destroyMethod="shutdown")
+        java.util.concurrent.ExecutorService recallPickExecutor() {
+            return new java.util.concurrent.ThreadPoolExecutor(4,4,0,java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(32),Thread.ofPlatform().name("recall-pick-",1).factory());
+        }
+        @Bean RecallSearchStore recallSearchStore(StringRedisTemplate redis,ObjectMapper json) {
+            return new RedisRecallSearchStore(redis,json);
+        }
+        @Bean RecallScopeResolver recallScopeResolver(com.li.lipicturecloud.mapper.SpaceMapper spaces,
+                                                     com.li.lipicturecloud.mapper.SpaceUserMapper members) {
+            return new MybatisRecallScopeResolver(spaces,members);
+        }
+        @Bean PickModel recallPicker(RecallProperties p,ObjectMapper json) {
+            return new DashScopePickClient(DashScopeChatCaller.production(json,p.chatEndpoint(),p.apiKey(),p.pickTimeout()),
+                    p.pickModel());
+        }
+        @Bean RecallSearchService recallSearchService(RecallScopeResolver scopes,AssetRepository assets,
+                RecallIndex index,PictureMapper pictures,RecallQuota quota,RecallEmbedder embedder,PickModel picker,
+                RecallSearchStore store,ModelUsageService usage,Clock clock,RecallProperties p,
+                @org.springframework.beans.factory.annotation.Qualifier("recallPickExecutor") java.util.concurrent.Executor executor) {
+            return new RecallSearchService(scopes,assets,index,pictures,quota,embedder,picker,store,usage,clock,
+                    executor,p.pickTimeout(),p.pickModel());
+        }
         @Bean RecallAssets recallAssets(AssetRepository assets,RecallIndex index,RecallWorker worker,Clock clock) {
             return new DefaultRecallAssets(assets,index,worker,clock);
         }

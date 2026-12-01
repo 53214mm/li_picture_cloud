@@ -171,4 +171,16 @@ class AssetUnderstandingServiceTest {
         assertThat(hits().getFirst().segmentId()).isNotEqualTo(old);
         verify(index).removeSegments(List.of(old));
     }
+
+    @Test void lostReadyAcknowledgementDoesNotUnpublishCommittedVersion() {
+        var ambiguous = mock(AssetRepository.class, org.mockito.AdditionalAnswers.delegatesTo(assets));
+        doAnswer(call -> {
+            assets.markReady(id,"t1");
+            throw new org.springframework.dao.DataAccessResourceFailureException("reply lost");
+        }).when(ambiguous).markReady(id,"t1");
+        var first = new AssetUnderstandingService(ambiguous,images,model,embedder,index,quota,usage,CLOCK,"flash");
+        first.process(id,"t1");
+        assertThat(state().status()).isEqualTo(AssetStatus.READY);
+        assertThat(hits()).extracting(RecallHit::segmentId).containsExactly(assets.findSegment(id,1).orElseThrow().id());
+    }
 }

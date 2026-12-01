@@ -212,8 +212,15 @@ public class MybatisAssetRepository implements AssetRepository {
     @Override
     @Transactional
     public boolean deleteIfDeleting(long id) {
+        return deleteIfDeleting(id, () -> {});
+    }
+
+    @Override
+    @Transactional
+    public boolean deleteIfDeleting(long id, Runnable removeIndex) {
         if (assets.selectOne(new QueryWrapper<AssetEntity>().eq("id", id)
                 .eq("status", "DELETING").last("FOR UPDATE")) == null) return false;
+        removeIndex.run();
         deleteSegments(id);
         return assets.deleteById(id) == 1;
     }

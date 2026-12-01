@@ -55,8 +55,7 @@ public class RecallWorker implements SmartLifecycle {
             assets.releaseExpiredLeases(now);
             for (long id : assets.findDeleting(20)) {
                 try {
-                    index.removeByAsset(id);
-                    assets.deleteIfDeleting(id);
+                    assets.deleteIfDeleting(id, () -> index.removeByAsset(id));
                 } catch (RuntimeException e) {
                     log.warn("recall_cleanup_failed assetId={} error={}",id,e.getClass().getSimpleName());
                 }

@@ -44,14 +44,22 @@ class RecallWorkerTest {
 
     @Test void failedIndexDeletePreservesMysqlForNextTick() {
         when(assets.findDeleting(20)).thenReturn(List.of(1L,2L));
+        doAnswer(call -> { call.getArgument(1,Runnable.class).run(); return true; })
+                .when(assets).deleteIfDeleting(anyLong(),any(Runnable.class));
         doThrow(new RuntimeException()).when(index).removeByAsset(1L);
         worker.tick();
-        verify(assets,never()).deleteIfDeleting(1L);
-        var order = inOrder(index,assets);
-        order.verify(index).removeByAsset(2L); order.verify(assets).deleteIfDeleting(2L);
+        verify(index).removeByAsset(1L);
+        verify(index).removeByAsset(2L);
     }
 
     @Test void nudgeSchedulesImmediateTick() {
         worker.start(); worker.nudge(); verify(scheduler).execute(any());
+    }
+
+    @Test void staleDeletingScanCannotEraseReactivatedAsset() {
+        when(assets.findDeleting(20)).thenReturn(List.of(1L));
+        when(assets.deleteIfDeleting(eq(1L),any(Runnable.class))).thenReturn(false);
+        worker.tick();
+        verify(index,never()).removeByAsset(1L);
     }
 }
