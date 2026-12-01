@@ -49,6 +49,16 @@ public class CosManager {
 
 
     /**
+     * 下载对象，并让数据万象在下载时实时处理（不在桶里生成新文件）。
+     * @param rule 例如 imageMogr2/auto-orient/thumbnail/1600x1600>/format/jpg/quality/88
+     */
+    public COSObject getObjectWithImageProcess(String key, String rule) {
+        GetObjectRequest request = new GetObjectRequest(cosClientConfig.getBucket(), key);
+        request.putCustomQueryParameter(rule, null);
+        return cosClient.getObject(request);
+    }
+
+    /**
      * 上传对象（附带图片信息）
      *
      * @param key  唯一键
