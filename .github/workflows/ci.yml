@@ -24,6 +24,18 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      pgvector:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: picture
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -43,6 +55,11 @@ jobs:
 
       - name: Test Redis collaboration integration
         run: ./mvnw -B -Dredis.integration.enabled=true -Dtest=RedisCollaborationStateStoreTest,RedisCollaborationEventBusTest test
+
+      - name: Test pgvector recall index integration
+        env:
+          PGVECTOR_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: ./mvnw -B -Dpgvector.integration.enabled=true -Dtest=PgRecallIndexIntegrationTest test
 
       - name: Publish backend coverage artifact
         uses: actions/upload-artifact@v4

@@ -23,12 +23,22 @@ class LiquibaseChangelogContractTest {
     /** 每个 master 引用的 changelog 都存在，且 changeSet 作者统一，便于在 DATABASECHANGELOG 中追溯。 */
     @Test
     void everyMasterChangelogUsesTheProjectAuthor() throws IOException {
-        String master = read("src/main/resources/db/changelog/db.changelog-master.xml");
+        assertAuthors("db/changelog", "db.changelog-master.xml");
+    }
+
+    @Test
+    void pgChangelogUsesTheProjectAuthor() throws IOException {
+        assertAuthors("db/changelog-pg", "db.changelog-pg-master.xml");
+    }
+
+    private void assertAuthors(String directory, String filenameOfMaster) throws IOException {
+        String base = "src/main/resources/" + directory + "/";
+        String master = read(base + filenameOfMaster);
         List<String> includedFiles = captures(INCLUDE, master);
         assertThat(includedFiles).isNotEmpty();
 
         for (String filename : includedFiles) {
-            String changelog = read("src/main/resources/db/changelog/changes/" + filename);
+            String changelog = read(base + "changes/" + filename);
             List<String> authors = captures(CHANGESET, changelog);
             assertThat(authors)
                     .as("changeSet authors in %s", filename)
