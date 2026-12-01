@@ -27,6 +27,8 @@ import com.li.lipicturecloud.service.PictureService;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.li.lipicturecloud.service.SpaceService;
 import com.li.lipicturecloud.service.UserService;
+import com.li.lipicturecloud.application.recall.RecallAssets;
+import java.time.Clock;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +54,11 @@ import java.util.stream.Collectors;
 @Service
 public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     implements PictureService{
+
+    @Resource
+    private RecallAssets recallAssets;
+    @Resource
+    private Clock clock;
 
     @Resource
     private FileManager fileManager;
@@ -163,10 +170,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             picture.setEditTime(new Date());
         }
         //开启事务
+        boolean contentReplaced = pictureId != null;
         Long finalSpaceId = spaceId;
         transactionTemplate.execute(status -> {
             boolean result = this.saveOrUpdate(picture);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败");
+            recallAssets.pictureStored(picture.getId(), finalSpaceId, loginUser.getId(), clock.instant(),
+                    picture.getPicWidth(), picture.getPicHeight(), contentReplaced);
             if (finalSpaceId != null) {
                 boolean update = spaceService.lambdaUpdate()
                         .eq(Space::getId, finalSpaceId)
@@ -178,7 +188,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             return picture;
         });
 
-        return PictureVO.objToVo(picture);
+        return withRecallStatus(picture);
     }
 
     @Override
@@ -250,7 +260,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     @Override
     public PictureVO getPictureVO(Picture picture, HttpServletRequest request) {
         // 对象转封装类
-        PictureVO pictureVO = PictureVO.objToVo(picture);
+        PictureVO pictureVO = withRecallStatus(picture);
         // 关联查询用户信息
         Long userId = picture.getUserId();
         if (userId != null && userId > 0) {
@@ -274,6 +284,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         // 对象列表 => 封装对象列表
         List<PictureVO> pictureVOList = pictureList.stream().map(PictureVO::objToVo).collect(Collectors.toList());
+        Map<Long, String> statuses = recallAssets.statusByPictureIds(pictureList.stream()
+                .filter(p -> p.getSpaceId() != null).map(Picture::getId).toList());
+        pictureVOList.forEach(vo -> vo.setRecallStatus(statuses.get(vo.getId())));
         // 1. 关联查询用户信息
         Set<Long> userIdSet = pictureList.stream().map(Picture::getUserId).collect(Collectors.toSet());
         Map<Long, List<User>> userIdUserListMap = userService.listByIds(userIdSet).stream()
@@ -534,6 +547,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             // 操作数据库
             boolean result = this.removeById(pictureId);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片删除失败");
+            recallAssets.pictureRemoved(pictureId);
             // 释放空间额度（仅私有空间的图片需要）
             Long pictureSpaceId = oldPicture.getSpaceId();
             if (pictureSpaceId != null) {
@@ -604,9 +618,19 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                     .setSql("totalCount = totalCount + 1")
                     .update();
             ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "空间额度不足");
+            recallAssets.pictureStored(copy.getId(), spaceId, loginUser.getId(), clock.instant(),
+                    copy.getPicWidth(), copy.getPicHeight(), false);
             return copy;
         });
-        return PictureVO.objToVo(copy);
+        return withRecallStatus(copy);
+    }
+
+    private PictureVO withRecallStatus(Picture picture) {
+        PictureVO vo = PictureVO.objToVo(picture);
+        if (picture.getSpaceId() != null && picture.getId() != null) {
+            vo.setRecallStatus(recallAssets.statusByPictureIds(List.of(picture.getId())).get(picture.getId()));
+        }
+        return vo;
     }
 
     @Override

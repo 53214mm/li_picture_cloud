@@ -24,6 +24,10 @@ import java.time.Duration;
 @Configuration(proxyBeanMethods=false)
 @EnableConfigurationProperties(RecallProperties.class)
 public class RecallConfiguration {
+    @Bean
+    @ConditionalOnProperty(name="app.recall.enabled",havingValue="false",matchIfMissing=true)
+    RecallAssets disabledRecallAssets() { return new DisabledRecallAssets(); }
+
     @Configuration(proxyBeanMethods=false)
     @ConditionalOnProperty(name="app.recall.enabled",havingValue="true")
     static class Enabled {
@@ -62,6 +66,9 @@ public class RecallConfiguration {
                 UnderstandingModel model,RecallEmbedder embedder,RecallIndex index,RecallQuota quota,
                 ModelUsageService usage, Clock clock,RecallProperties p) {
             return new AssetUnderstandingService(assets,images,model,embedder,index,quota,usage,clock,p.understandModel());
+        }
+        @Bean RecallAssets recallAssets(AssetRepository assets,RecallIndex index,RecallWorker worker,Clock clock) {
+            return new DefaultRecallAssets(assets,index,worker,clock);
         }
         @Bean RecallWorker recallWorker(AssetRepository assets,AssetUnderstandingService service,RecallIndex index,
                 Clock clock,RecallProperties p) { return new RecallWorker(assets,service,index,clock,p.workers()); }

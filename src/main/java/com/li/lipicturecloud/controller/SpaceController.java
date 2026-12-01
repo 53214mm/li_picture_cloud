@@ -34,6 +34,9 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/space")
 public class SpaceController {
+    @jakarta.annotation.Resource
+    private com.li.lipicturecloud.application.recall.RecallAssets recallAssets;
+
 
     @Resource
     private SpaceService spaceService;
@@ -57,6 +60,7 @@ public class SpaceController {
     /**
      * 删除空间
      */
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/delete")
     public BaseResponse<Boolean> deleteSpace(@RequestBody DeleteRequest deleteRequest, HttpServletRequest request) {
         if (deleteRequest == null || deleteRequest.getId() <= 0) {
@@ -74,6 +78,7 @@ public class SpaceController {
         // 操作数据库
         boolean result = spaceService.removeById(id);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        recallAssets.spaceRemoved(id);
         return ResultUtils.success(true);
     }
 

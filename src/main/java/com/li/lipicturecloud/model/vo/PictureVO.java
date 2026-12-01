@@ -32,6 +32,9 @@ public class PictureVO implements Serializable {
      */
     private String originalUrl;
 
+    /** 空间图片的整理状态。 */
+    private String recallStatus;
+
     /**
      * 图片名称
      */  
