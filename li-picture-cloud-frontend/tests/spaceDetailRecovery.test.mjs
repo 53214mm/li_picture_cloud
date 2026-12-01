@@ -19,7 +19,7 @@ const otherPictureId = '9223372036854775803'
 const apiNames = [
   'getSpaceVOById', 'getMySpacePermissions', 'listMyTeamSpaces',
   'listPictureVOByPage', 'getPictureTagCategory', 'editPictureByBatch',
-  'editPicture', 'deletePicture', 'uploadPicture', 'post', 'listCompanionFeedRuns'
+  'editPicture', 'deletePicture', 'uploadPicture', 'post', 'listCompanionFeedRuns', 'retryPictureRecall'
 ]
 const writeNames = new Set(['editPictureByBatch', 'editPicture', 'deletePicture', 'uploadPicture', 'post'])
 const viewPermissions = ['picture:view']
