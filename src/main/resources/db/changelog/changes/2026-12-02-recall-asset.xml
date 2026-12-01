@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- 需求013：素材抽象层（仓库 D-13）。一条 asset = 某个来源里的一份内容；理解结果按段存在 asset_segment。 -->
+    <changeSet id="20261202-01" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><tableExists tableName="asset"/></not>
+        </preConditions>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE TABLE asset (
+    id BIGINT PRIMARY KEY,
+    kind VARCHAR(16) NOT NULL,
+    origin VARCHAR(16) NOT NULL,
+    ownerUserId BIGINT NOT NULL,
+    spaceId BIGINT NULL,
+    pictureId BIGINT NULL,
+    sourceId BIGINT NULL,
+    contentHash CHAR(64) NULL,
+    fileName VARCHAR(255) NULL,
+    capturedAt TIMESTAMP NOT NULL,
+    width INT NULL,
+    height INT NULL,
+    status VARCHAR(16) NOT NULL,
+    failCode VARCHAR(32) NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    nextAttemptAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    leaseUntil TIMESTAMP NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updateTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_asset_picture UNIQUE (pictureId),
+    CONSTRAINT uk_asset_source_hash UNIQUE (sourceId, contentHash),
+    CONSTRAINT ck_asset_kind CHECK (kind IN ('IMAGE', 'PDF')),
+    CONSTRAINT ck_asset_origin CHECK (origin IN ('CLOUD', 'DEVICE')),
+    CONSTRAINT ck_asset_status CHECK (status IN ('PENDING', 'PROCESSING', 'READY', 'FAILED', 'DELETING'))
+);
+CREATE INDEX idx_asset_queue ON asset (status, nextAttemptAt);
+CREATE INDEX idx_asset_space_status ON asset (spaceId, status);
+CREATE INDEX idx_asset_owner_status ON asset (ownerUserId, status);
+        ]]></sql>
+        <rollback><dropTable tableName="asset"/></rollback>
+    </changeSet>
+
+    <changeSet id="20261202-02" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><tableExists tableName="asset_segment"/></not>
+        </preConditions>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE TABLE asset_segment (
+    id BIGINT PRIMARY KEY,
+    assetId BIGINT NOT NULL,
+    pageNo INT NOT NULL,
+    ocrText TEXT NULL,
+    app VARCHAR(128) NULL,
+    visual VARCHAR(512) NULL,
+    summary VARCHAR(512) NULL,
+    keywords VARCHAR(1024) NULL,
+    model VARCHAR(64) NOT NULL,
+    promptVersion VARCHAR(32) NOT NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_asset_segment_page UNIQUE (assetId, pageNo)
+);
+        ]]></sql>
+        <rollback><dropTable tableName="asset_segment"/></rollback>
+    </changeSet>
+</databaseChangeLog>

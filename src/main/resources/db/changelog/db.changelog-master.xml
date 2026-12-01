@@ -38,4 +38,5 @@
              relativeToChangelogFile="true"/>
     <include file="changes/2026-10-11-companion-observation.xml" relativeToChangelogFile="true"/>
     <include file="changes/2026-11-29-retire-removed-features.xml" relativeToChangelogFile="true"/>
+    <include file="changes/2026-12-02-recall-asset.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>
