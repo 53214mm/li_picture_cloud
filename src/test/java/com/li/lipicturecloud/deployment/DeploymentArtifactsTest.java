@@ -221,6 +221,16 @@ class DeploymentArtifactsTest {
                 "./deploy/pgvector/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro");
     }
 
+    @Test
+    void localProfileIsExcludedFromReleaseJarsAndCheckedBeforeUploadAndDeployment() throws IOException {
+        assertThat(read("pom.xml")).contains("<exclude>**/application-local.yaml</exclude>",
+                "<exclude>**/application-local.yml</exclude>");
+        assertThat(read("deploy/package.ps1")).contains("application-local\\.(yaml|yml)")
+                .containsSubsequence("clean package", "Assert-ReleaseJar $jar.FullName", "& $scpExe");
+        assertThat(read("deploy/deploy.sh")).containsSubsequence("BOOT-INF/classes/application-local.yaml",
+                "BOOT-INF/classes/application-local.yml", "docker build");
+    }
+
     private String read(String path) throws IOException {
         return Files.readString(Path.of(path), StandardCharsets.UTF_8);
     }

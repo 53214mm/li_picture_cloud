@@ -254,6 +254,17 @@
     <build>
         <plugins>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <!-- 本机配置供 spring-boot:run 使用，仅在生成 JAR 时排除。 -->
+                    <excludes>
+                        <exclude>**/application-local.yaml</exclude>
+                        <exclude>**/application-local.yml</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.liquibase</groupId>
                 <artifactId>liquibase-maven-plugin</artifactId>
                 <version>${liquibase.version}</version>

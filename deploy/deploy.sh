@@ -55,6 +55,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 cp "$art/app.jar" "$work/app.jar"
+if grep -aFq -e 'BOOT-INF/classes/application-local.yaml' -e 'BOOT-INF/classes/application-local.yml' "$work/app.jar"; then
+  echo "app.jar 含本机配置 application-local，停止部署" >&2
+  exit 1
+elif [ "$?" -ne 1 ]; then
+  echo "无法检查 app.jar，停止部署" >&2
+  exit 1
+fi
 docker build -q -t "$backend_image:$version" -t "$backend_image:$current_tag" -f - "$work" <<'EOF'
 FROM lipicturecloud-runtime:jre21
 COPY --chown=app:app app.jar /app/app.jar

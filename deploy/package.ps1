@@ -23,6 +23,21 @@ if (-not (Test-Path $sshExe)) { $sshExe = 'ssh'; $scpExe = 'scp' }
 function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what 失败（退出码 $LASTEXITCODE）" } }
 
+function Assert-ReleaseJar([string]$Path) {
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName -match '(^|/)application-local\.(yaml|yml)$') {
+                throw "发布包含本机配置：$($entry.FullName)，已停止上传"
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 Step "检查分支"
 $expected = if ($Target -eq 'prod') { 'main' } else { $Target }
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
@@ -35,8 +50,11 @@ if ($local -ne $remote) { throw "本地 $expected 和 origin/$expected 不一致
 $version = $local.Substring(0, 12)
 
 Step "打包后端（跳过测试，CI 已经跑过）"
-& .\mvnw.cmd -B -q -DskipTests package; Check 'mvnw package'
+& .\mvnw.cmd -B -q -DskipTests clean package; Check 'mvnw package'
 $jar = Get-ChildItem target\li-picture-cloud-*.jar | Where-Object { $_.Name -notlike '*.original' } | Select-Object -First 1
+
+Step "检查发布包不含本机配置"
+Assert-ReleaseJar $jar.FullName
 
 Step "打包前端"
 Push-Location li-picture-cloud-frontend
@@ -51,7 +69,7 @@ try {
 $out = Join-Path $root 'target\deploy'
 New-Item -ItemType Directory -Force $out | Out-Null
 tar -czf "$out\dist.tar.gz" -C li-picture-cloud-frontend\dist .; Check 'tar'
-Copy-Item $jar.FullName "$out\app.jar" -Force
+Copy-Item $jar.FullName "$out\app.jar" -Force -ErrorAction Stop
 Copy-Item li-picture-cloud-frontend\nginx.conf "$out\nginx.conf" -Force
 Set-Content -Path "$out\VERSION" -Value $version -NoNewline -Encoding ascii
 
