@@ -75,3 +75,10 @@ test('admin tables and analytics have phone contracts', () => {
   assert.match(analyze, /@media \(max-width: 767px\)/)
   assert.match(analyze, /grid-template-columns:\s*1fr/)
 })
+
+test('图片详情页两栏不会把图片挤成 0 宽', () => {
+  const view = read('src/views/PictureDetailView.vue')
+  assert.match(view, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/)
+  assert.match(view, /\.actions\s*\{[^}]*flex-wrap:\s*wrap/)
+  assert.match(view, /@media \(max-width: 1023px\)[\s\S]*\.detail-layout\s*\{[^}]*grid-template-columns:\s*1fr/)
+})

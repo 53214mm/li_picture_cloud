@@ -328,3 +328,23 @@ for (const width of [1440, 390, 768, 1920, 320]) {
     await page.screenshot({ path: testInfo.outputPath(`gallery-${width}.png`), fullPage: true })
   })
 }
+
+for (const [width, height] of [[824, 742], [375, 812], [768, 1024], [1440, 900]]) {
+  test(`私有图片详情在 ${width}×${height} 显示原图`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await fixture(page)
+    const picture = { ...records[0], spaceId: '7', userId: member.id }
+    await page.route('**/api/space/get/vo?*', route => route.fulfill({
+      json: { code: 0, data: { id: '7', spaceType: 0, userId: member.id } }
+    }))
+    await page.route('**/api/picture/get/vo?*', route => route.fulfill({ json: { code: 0, data: picture } }))
+    await page.goto('/picture/' + picture.id)
+    if (test.info().project.name === 'development') await expect(page.getByRole('button', { name: '选给绫页' })).toBeVisible()
+    const image = page.locator('.detail-page .main-image')
+    await image.evaluate(element => element.decode())
+    const box = await image.boundingBox()
+    expect(box.width).toBeGreaterThan(200)
+    expect(box.height).toBeGreaterThan(100)
+    await expect(image).toBeVisible()
+  })
+}

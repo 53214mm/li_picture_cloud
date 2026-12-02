@@ -44,10 +44,14 @@ springdoc:
     enabled: false
 
 app:
+  recall:
+    enabled: ${RECALL_ENABLED:false}
   cors:
     # 生产跨域白名单必须由部署者显式提供（逗号分隔）；缺失时启动失败，绝不回退到全放行。
     allowed-origin-patterns: ${CORS_ALLOWED_ORIGINS}
   companion:
+    memory-vector:
+      enabled: ${COMPANION_MEMORY_VECTOR_ENABLED:false}
     enabled: ${COMPANION_ENABLED:false}
     feeding-enabled: ${COMPANION_FEEDING_ENABLED:false}
     # 生产不允许视觉策略静默使用本地默认值；每项都必须由部署者明确确认。
@@ -69,3 +73,9 @@ app:
     state-ttl: ${COLLABORATION_STATE_TTL:24h}
     channel: ${COLLABORATION_CHANNEL:picture-cloud:collaboration:events}
     allowed-origins: ${COLLABORATION_ALLOWED_ORIGINS}
+
+pgvector:
+  datasource:
+    url: ${PGVECTOR_URL:}
+    username: ${PGVECTOR_USERNAME:lipicturecloud}
+    password: ${PGVECTOR_PASSWORD:}

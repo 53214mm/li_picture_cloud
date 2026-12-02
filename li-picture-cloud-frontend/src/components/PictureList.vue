@@ -43,6 +43,8 @@
       <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="$emit('retry')">重新加载图片</button>
     </div>
 
+    <p v-if="retryError" class="list-error" role="alert">{{ retryError }}</p>
+
     <!-- 空状态 -->
     <div v-if="!loading && !error && pictures.length === 0" class="empty-state">
       <p>{{ emptyText }}</p>
@@ -73,6 +75,11 @@
           <p class="card-meta" v-if="pic.user">
             {{ pic.user.userName }} · {{ formatDate(pic.createTime) }}
           </p>
+          <div v-if="statusOf(pic)" class="recall-status">
+            <span :class="statusOf(pic).tone">{{ statusOf(pic).label }}</span>
+            <button v-if="statusOf(pic).canRetry" type="button" class="btn btn-outline btn-sm"
+                    :disabled="retrying.has(pic.id)" @click.stop="retryRecall(pic)">重试</button>
+          </div>
           <div class="card-tags" v-if="pic.tags && pic.tags.length">
             <span v-for="tag in pic.tags.slice(0, 3)" :key="tag" class="mini-tag">{{ tag }}</span>
           </div>
@@ -118,7 +125,9 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { recallStatusView } from '@/utils/recallStatus'
+import { retryPictureRecall } from '@/api/recall'
 import { useRouter } from 'vue-router'
 import { useCompanionInteractionStore } from '@/stores/companionInteraction'
 import { formatDate } from '@/utils/date'
@@ -142,6 +151,28 @@ const props = defineProps({
 const emit = defineEmits(['search', 'filter-change', 'page-change', 'jump', 'toggle-select', 'retry'])
 
 const router = useRouter()
+const retried = ref(new Set())
+const retrying = ref(new Set())
+const retryError = ref('')
+
+watch(() => props.pictures, () => { retried.value.clear(); retryError.value = '' })
+
+function statusOf(pic) {
+  return recallStatusView(retried.value.has(pic.id) && pic.recallStatus === 'FAILED' ? 'PROCESSING' : pic.recallStatus)
+}
+async function retryRecall(pic) {
+  if (retrying.value.has(pic.id)) return
+  retrying.value.add(pic.id)
+  retryError.value = ''
+  try {
+    await retryPictureRecall(pic.id)
+    retried.value.add(pic.id)
+  } catch (error) {
+    retryError.value = error.message || '重试失败，请稍后再试'
+  } finally {
+    retrying.value.delete(pic.id)
+  }
+}
 
 const searchText = ref('')
 const category = ref('')
@@ -227,6 +258,7 @@ function goDetail(id) {
   color: var(--white);
 }
 .card-name { font-size: 1rem; font-weight: 600; margin-bottom: 0.25rem; }
+.recall-status { display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
 .card-meta { font-size: 0.75rem; opacity: 0.85; margin-bottom: 0.5rem; }
 .card-tags { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 .mini-tag {

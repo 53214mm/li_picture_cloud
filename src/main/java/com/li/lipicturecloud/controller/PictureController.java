@@ -288,24 +288,20 @@ public class PictureController {
         String cacheKey = String.format("listPictureVOByPage:v%d:%s", version, hashKey);
         String redisKey = String.format("lipicturecloud:listPictureVOByPage:v%d:%s", version, hashKey);
 
-        // 1. 先查本地缓存（Caffeine）
         String cachedResult = LOCAL_CACHE.getIfPresent(cacheKey);
-        if (cachedResult != null) {
-            // Preserve Date fields; a raw Page turns them into Long values on cache hits.
-            Page<PictureVO> pictureVOPage = JSONUtil.toBean(cachedResult, new TypeReference<Page<PictureVO>>() {}, false);
-            return ResultUtils.success(pictureVOPage);
-        }
-
-        // 2. 本地缓存未命中，尝试查询 Redis（Redis 不可用时降级跳过）
-        try {
-            cachedResult = stringRedisTemplate.opsForValue().get(redisKey);
-            if (cachedResult != null) {
-                LOCAL_CACHE.put(cacheKey, cachedResult);
-                Page<PictureVO> pictureVOPage = JSONUtil.toBean(cachedResult, new TypeReference<Page<PictureVO>>() {}, false);
-                return ResultUtils.success(pictureVOPage);
+        if (cachedResult == null) {
+            try {
+                cachedResult = stringRedisTemplate.opsForValue().get(redisKey);
+                if (cachedResult != null) LOCAL_CACHE.put(cacheKey, cachedResult);
+            } catch (Exception e) {
+                log.warn("Redis 查询失败，降级查询数据库: {}", e.getMessage());
             }
-        } catch (Exception e) {
-            log.warn("Redis 查询失败，降级查询数据库: {}", e.getMessage());
+        }
+        if (cachedResult != null) {
+            // 缓存保存图片元数据；异步 worker 可在两次读取之间改变整理状态。
+            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedResult, new TypeReference<Page<PictureVO>>() {}, false);
+            if (spaceId != null) pictureService.refreshRecallStatuses(cachedPage.getRecords());
+            return ResultUtils.success(cachedPage);
         }
 
         // 3. 查询数据库

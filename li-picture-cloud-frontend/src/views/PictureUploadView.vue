@@ -83,7 +83,7 @@
           <!-- 提交 -->
           <div v-if="error" class="form-error">{{ error }}</div>
           <div v-if="success" class="form-success">
-            上传成功！
+            上传成功。<span v-if="organizing">绫页正在整理这张图，整理好后就能用一句话找到它。</span>
             <router-link :to="`/picture/${uploadedId}`">查看图片 &rarr;</router-link>
           </div>
 
@@ -132,6 +132,7 @@ const dragOver = ref(false)
 const uploading = ref(false)
 const error = ref('')
 const success = ref(false)
+const organizing = ref(false)
 const uploadedId = ref(null)
 const spaceList = ref([])
 const showEditor = ref(false)
@@ -228,6 +229,7 @@ async function handleSubmit() {
         spaceId: form.spaceId || undefined
       })
     }
+    organizing.value = result.recallStatus === 'PROCESSING'
     uploadedId.value = result.id
     success.value = true
     setTimeout(() => router.push(`/picture/${result.id}`), 2000)

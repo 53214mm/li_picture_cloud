@@ -45,6 +45,8 @@ mxai:
   api-key: test-key
 
 app:
+  recall:
+    enabled: false
   companion:
     chat-policy: DEMO_ONLY
     enabled: true

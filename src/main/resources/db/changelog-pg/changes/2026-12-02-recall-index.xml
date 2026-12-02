@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- 需求013：检索索引（仓库 D-14）。只放可由 MySQL 重算的数据：不放原文、文件名和路径。 -->
+    <changeSet id="pg-20261202-01" author="li-picture-cloud">
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS recall_segment_index (
+    segment_id    bigint PRIMARY KEY,
+    asset_id      bigint NOT NULL,
+    origin        varchar(16) NOT NULL,
+    owner_user_id bigint,
+    space_id      bigint,
+    captured_at   timestamptz NOT NULL,
+    terms         text[] NOT NULL,
+    desc_vec      vector(1024) NOT NULL,
+    text_vec      vector(1024) NOT NULL,
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT ck_recall_scope CHECK ((origin = 'DEVICE' AND owner_user_id IS NOT NULL AND space_id IS NULL)
+                                   OR (origin = 'CLOUD' AND space_id IS NOT NULL AND owner_user_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_recall_owner ON recall_segment_index (owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_recall_space ON recall_segment_index (space_id);
+CREATE INDEX IF NOT EXISTS idx_recall_asset ON recall_segment_index (asset_id);
+        ]]></sql>
+        <rollback>DROP TABLE recall_segment_index;</rollback>
+    </changeSet>
+</databaseChangeLog>

@@ -29,6 +29,12 @@ class AiLoggingSafetyContractTest {
                 .doesNotContain("原始返回", "e.getMessage()");
     }
 
+    @Test
+    void recallOcrDoesNotReachMybatisConsoleLogs() throws IOException {
+        assertThat(read("src/main/resources/application.yaml")).doesNotContain("org.apache.ibatis.logging.stdout.StdOutImpl");
+        assertThat(read("src/main/resources/application-prod.yaml")).contains("org.apache.ibatis.logging.nologging.NoLoggingImpl");
+    }
+
     private String read(String path) throws IOException {
         return Files.readString(Path.of(path), StandardCharsets.UTF_8);
     }

@@ -7,7 +7,10 @@
           <p>集中查看个人空间、自己创建的团队，以及加入的其他团队。</p>
           <p class="user-id">我的用户 ID：<code>{{ userStore.currentUser?.id }}</code>（其他人添加你时需要）</p>
         </div>
-        <router-link to="/space/create" class="btn btn-primary">+ 创建空间</router-link>
+        <div class="space-actions">
+          <router-link to="/recall" class="btn btn-outline">让绫页找图</router-link>
+          <router-link to="/space/create" class="btn btn-primary">+ 创建空间</router-link>
+        </div>
       </div>
 
       <div class="owned-spaces" data-testid="owned-spaces" :aria-busy="ownedLoading">
@@ -194,6 +197,7 @@ function openSpace(id) {
 <style scoped>
 .my-space-page { padding: 3rem 0 5rem; }
 .page-header, .section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.space-actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 .page-header { margin-bottom: 2.5rem; }
 .page-header h1 { font-size: 2rem; margin-bottom: 0.35rem; }
 .page-header p, .section-heading p { color: var(--gray-600); font-size: 0.875rem; }
@@ -214,7 +218,8 @@ function openSpace(id) {
   .my-space-page { padding-block: 2rem 3rem; }
   .page-header { margin-bottom: 2rem; }
   .page-header h1 { font-size: 1.75rem; }
-  .page-header > .btn { width: 100%; }
+  .space-actions { width: 100%; }
+  .space-actions .btn { flex: 1; }
   .space-grid { grid-template-columns: 1fr; }
   .read-actions .btn { width: 100%; }
   .ai-card { height: min(70dvh, 40rem); min-height: 30rem; }

@@ -32,6 +32,7 @@ export const shellMeta = {
   'picture-upload': workspace('上传图片', 'spaces', 'text'),
   spaces: workspace('空间管理', 'spaces'),
   'space-create': workspace('创建空间', 'spaces', 'text'),
+  recall: workspace('让绫页找图', 'spaces'),
   'my-space': workspace('我的空间', 'spaces'),
   'space-detail': workspace('空间详情', 'spaces', 'fluid'),
   'space-analyze': workspace('空间分析', 'spaces'),

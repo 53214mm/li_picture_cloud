@@ -57,6 +57,9 @@ public interface PictureService extends IService<Picture> {
      */
     Page<PictureVO> getPictureVOPage(Page<Picture> picturePage, HttpServletRequest request);
 
+    /** 用最新的素材状态补全一页图片，包括缓存命中的图片。 */
+    void refreshRecallStatuses(List<PictureVO> pictures);
+
     /**
      * 验证图片是否合法
      * @param picture

@@ -50,6 +50,10 @@ class DeploymentArtifactsTest {
         String yaml = read("src/main/resources/application-prod.yaml");
 
         assertThat(yaml).contains(
+                "url: ${PGVECTOR_URL:}",
+                "username: ${PGVECTOR_USERNAME:lipicturecloud}",
+                "password: ${PGVECTOR_PASSWORD:}",
+                "enabled: ${RECALL_ENABLED:false}",
                 "secure: ${SESSION_COOKIE_SECURE:true}",
                 "namespace: ${SESSION_REDIS_NAMESPACE:lipicturecloud:session:v1}",
                 "allowed-origin-patterns: ${CORS_ALLOWED_ORIGINS}",
@@ -121,6 +125,8 @@ class DeploymentArtifactsTest {
         String compose = read("compose.yaml");
 
         assertThat(compose).contains(
+                "container_name: lipicturecloud-pgvector",
+                "mem_limit: 256m",
                 "container_name: lipicturecloud-mysql",
                 "container_name: lipicturecloud-redis",
                 "container_name: lipicturecloud-backend",
@@ -198,6 +204,31 @@ class DeploymentArtifactsTest {
                 "COMPANION_VISION_TIMEOUT=20s",
                 "COMPANION_VISION_MAX_BYTES=8MB",
                 "VITE_COMPANION_ENABLED=false");
+    }
+
+    @Test
+    void pgvectorInitScriptCreatesIsolatedDatabasesWithoutHardcodedPasswords() throws IOException {
+        String script = read("deploy/pgvector/01-init.sh");
+        assertThat(script).contains("PGVECTOR_PROD_PASSWORD", "PGVECTOR_TEST_PASSWORD",
+                "CREATE DATABASE lipicturecloud OWNER lipicturecloud",
+                "CREATE DATABASE lipicturecloud_test OWNER lipicturecloud_test",
+                "REVOKE CONNECT ON DATABASE lipicturecloud FROM PUBLIC",
+                "REVOKE CONNECT ON DATABASE lipicturecloud_test FROM PUBLIC",
+                "CREATE EXTENSION IF NOT EXISTS vector");
+        assertThat(script).doesNotContainPattern("PASSWORD '[^$]");
+        String compose = read("compose.yaml");
+        assertThat(compose).contains("pgvector/pgvector:pg16", "shared_buffers=64MB",
+                "./deploy/pgvector/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro");
+    }
+
+    @Test
+    void localProfileIsExcludedFromReleaseJarsAndCheckedBeforeUploadAndDeployment() throws IOException {
+        assertThat(read("pom.xml")).contains("<exclude>**/application-local.yaml</exclude>",
+                "<exclude>**/application-local.yml</exclude>");
+        assertThat(read("deploy/package.ps1")).contains("application-local\\.(yaml|yml)")
+                .containsSubsequence("clean package", "Assert-ReleaseJar $jar.FullName", "& $scpExe");
+        assertThat(read("deploy/deploy.sh")).containsSubsequence("BOOT-INF/classes/application-local.yaml",
+                "BOOT-INF/classes/application-local.yml", "docker build");
     }
 
     private String read(String path) throws IOException {
