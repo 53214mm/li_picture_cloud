@@ -529,10 +529,11 @@ function formatSize(bytes) {
 .back-btn:hover { color: var(--red); }
 
 .detail-layout {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 3rem;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem;
   align-items: start;
 }
 
+.info-area { min-width: 0; }
 .image-area {
   border: 2px solid var(--black);
   overflow: hidden;
@@ -576,7 +577,7 @@ function formatSize(bytes) {
 }
 .review-btns { display: flex; gap: 0.75rem; margin-top: 0.75rem; }
 
-.actions { display: flex; gap: 0.75rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.5);
@@ -635,10 +636,13 @@ function formatSize(bytes) {
   color: rgba(255,255,255,0.35); font-size: 0.8125rem;
 }
 
+@media (max-width: 1023px) {
+  .detail-layout { grid-template-columns: 1fr; gap: 1.75rem; }
+}
+
 @media (max-width: 767px) {
   .detail-page { padding-block: 1.5rem 3rem; }
   .back-btn { margin-bottom: 1.25rem; }
-  .detail-layout { grid-template-columns: 1fr; gap: 1.75rem; }
   .pic-name { font-size: 1.75rem; overflow-wrap: anywhere; }
   .meta-grid { grid-template-columns: 1fr; padding: 1rem; }
   .actions, .review-btns { flex-wrap: wrap; }
