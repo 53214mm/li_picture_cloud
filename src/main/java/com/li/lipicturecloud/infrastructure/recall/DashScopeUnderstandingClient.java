@@ -10,13 +10,13 @@ import java.util.List;
 import java.util.Map;
 
 public class DashScopeUnderstandingClient implements UnderstandingModel {
-    static final String PROMPT_VERSION = "full-v1";
+    static final String PROMPT_VERSION = "full-v2";
     static final String FULL_PROMPT = """
-            这是一张电脑屏幕截图。只输出一个 JSON 对象，不要输出任何其他内容。字段：
+            这是一张用户上传的图片，可能是电脑或手机截图，也可能是照片、插画、设计稿或其他图像。只输出一个 JSON 对象，不要输出任何其他内容。字段：
             text：图中能看清的全部文字，大致按从上到下的顺序原样抄写；重复的菜单、按钮可以省略；最多 1500 字。
-            app：截图里是什么软件或网站，例如 IntelliJ IDEA、Chrome 里的 GitHub、微信、DataGrip、终端。
-            visual：画面特征，例如深色还是浅色背景、主要颜色、有没有弹窗、红色报错、图表、照片、二维码等。
-            summary：用一句中文说明这张截图在做什么或展示了什么。
+            app：截图里是什么软件或网站，例如 IntelliJ IDEA、Chrome 里的 GitHub、微信、DataGrip、终端。不是截图的图片（照片、插画、设计稿、海报等）写空字符串。
+            visual：画面特征，例如深色还是浅色背景、主要颜色、有没有弹窗、红色报错、图表、照片、插画、二维码等。
+            summary：用一句中文说明这张图是什么、展示了什么；不是截图就不要称为截图。
             keywords：5 到 10 个便于检索的关键词，中英文都可以。""";
 
     private final DashScopeChatCaller caller;

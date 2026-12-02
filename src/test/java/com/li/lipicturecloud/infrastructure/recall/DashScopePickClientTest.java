@@ -33,10 +33,15 @@ class DashScopePickClientTest {
         server.expect(requestTo(uri)).andExpect(req -> {
             var mock=(org.springframework.mock.http.client.MockClientHttpRequest)req;
             String prompt=json.readTree(mock.getBodyAsBytes()).path("messages").get(0).path("content").asText();
+            assertThat(prompt).contains("理由和 note 只能写候选信息里出现过的内容；「软件」为空的候选不是截图，不要称为截图或说它来自某个软件。");
             assertThat(prompt).contains("最多 3 张","线索","[1] 1970-01-01T08:00:00｜软件：IDE","字".repeat(400)).doesNotContain("字".repeat(401));
         }).andRespond(withSuccess(response(raw,"说明"),MediaType.APPLICATION_JSON));
         assertThat(client.pick("线索",candidates).picks()).extracting(PickModel.Pick::number).containsExactly(2,1,3);
     }
+    @Test void identifiesTheRevisedPickPrompt() {
+        assertThat(DashScopePickClient.PROMPT_VERSION).isEqualTo("pick-v2");
+    }
+
     @Test void retainsEmptyListAndNote() throws Exception {
         server.expect(requestTo(uri)).andRespond(withSuccess(response(List.of(),"没有找到"),MediaType.APPLICATION_JSON));
         var r=client.pick("猫",List.of());assertThat(r.picks()).isEmpty();assertThat(r.note()).isEqualTo("没有找到");
