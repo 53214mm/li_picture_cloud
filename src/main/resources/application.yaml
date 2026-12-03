@@ -86,6 +86,14 @@ app:
     embedding-endpoint: ${RECALL_EMBEDDING_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings}
     api-key: ${DASHSCOPE_API_KEY:${spring.ai.dashscope.api-key:}}
     understand-model: ${RECALL_UNDERSTAND_MODEL:qwen3.8-flash}
+    intent-model: ${RECALL_INTENT_MODEL:qwen3.8-flash}
+    judge-model: ${RECALL_JUDGE_MODEL:qwen3.8-flash}
+    intent-timeout: ${RECALL_INTENT_TIMEOUT:8s}
+    judge-timeout: ${RECALL_JUDGE_TIMEOUT:25s}
+    judge-batch-size: 20
+    judge-parallel: 3
+    judge-max-rank: 200
+    many-page-size: 12
     pick-model: ${RECALL_PICK_MODEL:qwen3.8-flash}
     embedding-model: ${RECALL_EMBEDDING_MODEL:qwen3.7-text-embedding}
     dimensions: 1024

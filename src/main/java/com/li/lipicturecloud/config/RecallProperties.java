@@ -9,6 +9,8 @@ import java.time.Duration;
 public record RecallProperties(boolean enabled, URI chatEndpoint, URI embeddingEndpoint, String apiKey,
                               String understandModel, String pickModel, String embeddingModel, int dimensions,
                               Duration understandTimeout, Duration pickTimeout, int workers,
-                              int dailyUnderstandLimit, int dailySearchLimit) {
+                              int dailyUnderstandLimit, int dailySearchLimit,
+                              String intentModel, String judgeModel, Duration intentTimeout, Duration judgeTimeout,
+                              int judgeBatchSize, int judgeParallel, int judgeMaxRank, int manyPageSize) {
     @Override public String toString() { return "RecallProperties[enabled=" + enabled + "]"; }
 }

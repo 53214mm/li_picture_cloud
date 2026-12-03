@@ -83,12 +83,38 @@ public class RecallConfiguration {
             return new DashScopePickClient(DashScopeChatCaller.production(json,p.chatEndpoint(),p.apiKey(),p.pickTimeout()),
                     p.pickModel());
         }
+        @Bean IntentModel recallIntent(RecallProperties p, ObjectMapper json) {
+            return new DashScopeIntentClient(DashScopeChatCaller.production(json, p.chatEndpoint(), p.apiKey(),
+                    p.intentTimeout()), p.intentModel());
+        }
+        @Bean JudgeModel recallJudge(RecallProperties p, ObjectMapper json) {
+            return new DashScopeJudgeClient(DashScopeChatCaller.production(json, p.chatEndpoint(), p.apiKey(),
+                    p.judgeTimeout()), p.judgeModel());
+        }
+        @Bean(destroyMethod="shutdown")
+        java.util.concurrent.ExecutorService recallJudgeCoordinator() { return pool(4,32,"recall-judge-run-"); }
+        @Bean(destroyMethod="shutdown")
+        java.util.concurrent.ExecutorService recallJudgeBatches() { return pool(6,64,"recall-judge-"); }
+        private java.util.concurrent.ExecutorService pool(int size, int capacity, String prefix) {
+            return new java.util.concurrent.ThreadPoolExecutor(size,size,0,java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(capacity),Thread.ofPlatform().name(prefix,1).factory());
+        }
+        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures) {
+            return new RecallVisibility(assets, pictures);
+        }
+        @Bean RecallJudgeRunner recallRunner(RecallVisibility visibility, RecallScopeResolver scopes, JudgeModel judge,
+                RecallSearchStore store, ModelUsageService usage, Clock clock, RecallProperties config,
+                @org.springframework.beans.factory.annotation.Qualifier("recallJudgeBatches") java.util.concurrent.Executor batches) {
+            return new RecallJudgeRunner(visibility, scopes, judge, store, usage, clock, batches, config);
+        }
         @Bean RecallSearchService recallSearchService(RecallScopeResolver scopes,AssetRepository assets,
-                RecallIndex index,PictureMapper pictures,RecallQuota quota,RecallEmbedder embedder,PickModel picker,
+                RecallIndex index,RecallVisibility visibility,RecallQuota quota,RecallEmbedder embedder,PickModel picker,
                 RecallSearchStore store,ModelUsageService usage,Clock clock,RecallProperties p,
+                IntentModel intent, RecallJudgeRunner runner,
+                @org.springframework.beans.factory.annotation.Qualifier("recallJudgeCoordinator") java.util.concurrent.Executor coordinator,
                 @org.springframework.beans.factory.annotation.Qualifier("recallPickExecutor") java.util.concurrent.Executor executor) {
-            return new RecallSearchService(scopes,assets,index,pictures,quota,embedder,picker,store,usage,clock,
-                    executor,p.pickTimeout(),p.pickModel());
+            return new RecallSearchService(scopes,assets,index,visibility,quota,embedder,picker,store,usage,clock,
+                    executor,p.pickTimeout(),p.pickModel(),intent,runner,executor,coordinator,p);
         }
         @Bean RecallAssets recallAssets(AssetRepository assets,RecallIndex index,RecallWorker worker,Clock clock) {
             return new DefaultRecallAssets(assets,index,worker,clock);

@@ -4,8 +4,7 @@ import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.domain.airuntime.*;
 import com.li.lipicturecloud.domain.recall.*;
 import com.li.lipicturecloud.exception.*;
-import com.li.lipicturecloud.mapper.PictureMapper;
-import com.li.lipicturecloud.model.entity.Picture;
+import com.li.lipicturecloud.config.RecallProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -13,20 +12,19 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import static com.li.lipicturecloud.application.recall.PickResult.State.*;
 
 @Slf4j
 @RequiredArgsConstructor
 public class RecallSearchService {
     public record Created(String searchId,String view,long pendingInScope) {}
-    public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note) {}
-    private record Visible(Map<Long,Asset> assets,Map<Long,Picture> pictures) {}
+    public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean hasMore,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor) {}
     private final RecallScopeResolver scopes;
     private final AssetRepository assets;
     private final RecallIndex index;
-    private final PictureMapper pictures;
+    private final RecallVisibility visibility;
     private final RecallQuota quota;
     private final RecallEmbedder embedder;
     private final PickModel picker;
@@ -37,11 +35,18 @@ public class RecallSearchService {
     private final Duration timeout;
     private final String modelName;
 
+    private final IntentModel classifier;
+    private final RecallJudgeRunner judge;
+    private final Executor intentExecutor;
+    private final Executor coordinator;
+    private final RecallProperties config;
+
     public Created create(long userId,String input) {
         String query=input == null ? "" : input.strip();
         ThrowUtils.throwIf(query.isEmpty() || query.codePointCount(0,query.length()) > 200, ErrorCode.PARAMS_ERROR,"请用 1～200 字描述");
         var debitDay = quota.forCurrentDay();
         ThrowUtils.throwIf(!debitDay.tryAcquire(RecallQuota.Kind.SEARCH,userId),ErrorCode.OPERATION_ERROR,"今天找图次数已用完");
+        var intent = classify(userId, query);
         var scope=scopes.resolve(userId);
         var terms=RecallTerms.of(query);
         List<RecallHit> hits;
@@ -67,10 +72,49 @@ public class RecallSearchService {
         var ranked=List.copyOf(versions.keySet());
         long pending=assets.countUnready(userId,scope.spaceIds());
         var search = new RecallSearch(UUID.randomUUID().toString(), userId, query, clock.instant(),
-                RecallSearch.View.ONE, ranked, matches, versions, pending);
+                intent.join(), ranked, matches, versions, pending);
         store.save(search);
-        ensurePick(search);
-        return new Created(search.id(),"one",pending);
+        if (search.initialView() == RecallSearch.View.ONE) ensurePick(search);
+        else ensureJudge(search);
+        return new Created(search.id(), search.initialView().name().toLowerCase(Locale.ROOT), pending);
+    }
+
+    private CompletableFuture<RecallSearch.View> classify(long userId, String query) {
+        CompletableFuture<IntentModel.Result> future;
+        try {
+            future = CompletableFuture.supplyAsync(() -> classifier.classify(query), intentExecutor)
+                    .orTimeout(config.intentTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException busy) {
+            future = CompletableFuture.failedFuture(busy);
+        }
+        return future.handle((result, error) -> {
+            if (error != null) {
+                usage.recordFailure(userId, ModelTask.RECALL_INTENT, null, ModelProvider.DASHSCOPE,
+                        config.intentModel(), CostSource.PLATFORM, "INTENT_FAILED");
+                return RecallSearch.View.MANY;
+            }
+            usage.recordSuccess(userId, ModelTask.RECALL_INTENT, null, ModelProvider.DASHSCOPE,
+                    result.model(), CostSource.PLATFORM, new ModelUsageSnapshot(result.inputTokens(), result.outputTokens(), null, null));
+            return result.intent() == IntentModel.Intent.ONE ? RecallSearch.View.ONE : RecallSearch.View.MANY;
+        });
+    }
+
+    private void ensureJudge(RecallSearch s) {
+        if (store.findJudge(s.id()).isPresent() || !store.tryStart(s.id(), "judge")) return;
+        var started = new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, List.of(), clock.instant());
+        store.saveJudge(s.id(), started);
+        try {
+            coordinator.execute(() -> {
+                try { judge.run(s); }
+                catch (RuntimeException e) { failJudge(s, started); }
+            });
+        } catch (RejectedExecutionException busy) { failJudge(s, started); }
+    }
+
+    private void failJudge(RecallSearch s, JudgeProgress started) {
+        var current = store.findJudge(s.id()).orElse(started);
+        store.saveJudge(s.id(), new JudgeProgress(JudgeProgress.State.FAILED, current.judgedBatches(),
+                current.emptyRun(), current.matches(), clock.instant()));
     }
 
     private void ensurePick(RecallSearch s) {
@@ -103,7 +147,7 @@ public class RecallSearchService {
 
     private PickResult pick(RecallSearch s) {
         List<Long> top=s.rankedAssetIds().stream().limit(20).toList();
-        var visible=visible(s,scopes.resolve(s.userId()),top);
+        var visible=visibility.load(s,scopes.resolve(s.userId()),top);
         var segments=assets.findFirstSegments(visible.assets().keySet());
         List<PickModel.Candidate> candidates=new ArrayList<>();
         Map<Integer,Integer> originalNumbers=new HashMap<>();
@@ -137,17 +181,28 @@ public class RecallSearchService {
 
     @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Results get(long userId,String id,String view) {
-        ThrowUtils.throwIf(!"one".equals(view),ErrorCode.PARAMS_ERROR,"这个视图在 B2 提供");
+        return get(userId,id,view,0);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Results get(long userId,String id,String view,int cursor) {
+        boolean many = "many".equalsIgnoreCase(view);
+        ThrowUtils.throwIf(!many && !"one".equalsIgnoreCase(view),ErrorCode.PARAMS_ERROR,"视图应为 one 或 many");
         var s=store.find(id).filter(v -> v.userId()==userId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND_ERROR,"不存在"));
         var scope=scopes.resolve(userId);
         long pending=assets.countUnready(userId,scope.spaceIds());
+        if (many) {
+            ensureJudge(s);
+            return many(s, scope, cursor, pending);
+        }
+        ensurePick(s);
         var pickResult = store.findPick(id).orElse(new PickResult(RUNNING, List.of(), null, s.createdAt()));
         if(pickResult.state()==RUNNING && clock.instant().isBefore(pickResult.updatedAt().plus(timeout).plusSeconds(1))) {
-            return new Results(List.of(),0,null,false,pending,null);
+            return new Results(List.of(),0,null,false,pending,null,null,null);
         }
         boolean fallback=pickResult.state()!=DONE;
         List<Long> ranked=s.rankedAssetIds();
-        var visible=visible(s,scope,ranked);
+        var visible=visibility.load(s,scope,ranked);
         boolean changed=ranked.stream().limit(20).anyMatch(a -> !visible.assets().containsKey(a));
         Map<Long,String> chosen=new LinkedHashMap<>();
         if(fallback) {
@@ -159,17 +214,10 @@ public class RecallSearchService {
                 if(visible.assets().containsKey(a)) chosen.put(a,changed?literal(s,a):pick.reason());
             }
         }
-        var items=chosen.entrySet().stream().map(e -> {
-            var a=visible.assets().get(e.getKey());
-            var p=visible.pictures().get(a.pictureId());
-            String thumbnail=p==null?null:p.getThumbnailUrl();
-            if(p!=null && (thumbnail==null || thumbnail.isBlank())) thumbnail=p.getUrl();
-            return new RecallResultItem(a.id(),a.origin().name(),a.pictureId(),thumbnail,a.width(),a.height(),
-                    a.capturedAt(),p==null?a.fileName():p.getName(),e.getValue());
-        }).toList();
+        var items = chosen.entrySet().stream().map(e -> item(visible, e.getKey(), e.getValue())).toList();
         String note=changed?(items.isEmpty()?"没有找到":null):pickResult.note();
         if(fallback && note==null) note="绫页这次没来得及细看，先按相似度给你最接近的几张";
-        return new Results(items,items.size(),items.size(),true,pending,note);
+        return new Results(items,items.size(),items.size(),true,pending,note,null,null);
     }
 
     private String literal(RecallSearch s,long a) {
@@ -177,16 +225,53 @@ public class RecallSearchService {
         return words.isEmpty()?"和你的描述最接近":"和你的描述最接近（命中："+String.join("、",words)+"）";
     }
 
-    private Visible visible(RecallSearch s,RecallScope scope,List<Long> ids) {
-        var ready=assets.existingReadySegments(ids.stream().map(s.segmentOf()::get).filter(Objects::nonNull).toList());
-        Map<Long,Asset> valid=assets.findByIds(ids).stream().filter(a -> a.status()==AssetStatus.READY &&
-                ready.contains(s.segmentOf().get(a.id())) && (a.origin()==AssetOrigin.DEVICE ? a.ownerUserId()==scope.userId()
-                        : scope.spaceIds().contains(a.spaceId()))).collect(Collectors.toMap(Asset::id, Function.identity()));
-        List<Long> cloud=valid.values().stream().map(Asset::pictureId).filter(Objects::nonNull).toList();
-        Map<Long,Picture> images=new HashMap<>();
-        if(!cloud.isEmpty()) pictures.selectByIds(cloud).forEach(p -> images.put(p.getId(),p));
-        valid.values().removeIf(a -> a.origin()==AssetOrigin.CLOUD &&
-                (!images.containsKey(a.pictureId()) || !Objects.equals(images.get(a.pictureId()).getSpaceId(),a.spaceId())));
-        return new Visible(valid,images);
+    private Results many(RecallSearch s, RecallScope scope, int cursor, long pending) {
+        var progress = store.findJudge(s.id()).orElseGet(() ->
+                new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, List.of(), s.createdAt()));
+        var state = progress.state();
+        if (state == JudgeProgress.State.RUNNING && progress.updatedAt().isBefore(
+                clock.instant().minus(config.judgeTimeout().multipliedBy(2)).minusSeconds(10))) {
+            state = JudgeProgress.State.FAILED;
+        }
+        var matches = progress.matches();
+        var ranked = s.rankedAssetIds();
+        var visible = visibility.load(s, scope, ranked);
+        Set<Long> hideReason = new HashSet<>();
+        for (int i = 0; i < ranked.size(); i += config.judgeBatchSize()) {
+            var batch = ranked.subList(i, Math.min(ranked.size(), i + config.judgeBatchSize()));
+            if (!visible.assets().keySet().containsAll(batch)) hideReason.addAll(batch);
+        }
+        int start = Math.clamp(cursor, 0, matches.size());
+        int next = start;
+        int shown = 0;
+        int visibleCount = 0;
+        List<RecallResultItem> items = new ArrayList<>();
+        for (int i = 0; i < matches.size(); i++) {
+            var match = matches.get(i);
+            if (!visible.assets().containsKey(match.assetId())) continue;
+            visibleCount++;
+            if (i < start) {
+                shown++;
+            } else if (items.size() < config.manyPageSize()) {
+                items.add(item(visible, match.assetId(), hideReason.contains(match.assetId()) ? "" : match.reason()));
+                shown++;
+                next = i + 1;
+            }
+        }
+        if (shown == visibleCount) next = matches.size();
+        boolean done = state != JudgeProgress.State.RUNNING;
+        Integer total = state == JudgeProgress.State.DONE ? visibleCount : null;
+        String note = state == JudgeProgress.State.FAILED ? "绫页有一部分没看完，先给你看已经找到的"
+                : done && visibleCount == 0 ? "没有找到" : null;
+        return new Results(items, shown, total, done, pending, note, !done || shown < visibleCount, next);
+    }
+
+    private RecallResultItem item(RecallVisibility.Visible visible, long id, String reason) {
+        var asset = visible.assets().get(id);
+        var picture = visible.pictures().get(asset.pictureId());
+        String thumbnail = picture == null ? null : picture.getThumbnailUrl();
+        if (picture != null && (thumbnail == null || thumbnail.isBlank())) thumbnail = picture.getUrl();
+        return new RecallResultItem(id, asset.origin().name(), asset.pictureId(), thumbnail, asset.width(), asset.height(),
+                asset.capturedAt(), picture == null ? asset.fileName() : picture.getName(), reason);
     }
 }
