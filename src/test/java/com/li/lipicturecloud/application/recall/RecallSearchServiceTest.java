@@ -46,6 +46,7 @@ class RecallSearchServiceTest {
     }
 
     @BeforeEach void setup() {
+        when(quota.forCurrentDay()).thenReturn(quota);
         when(quota.tryAcquire(any(),anyLong())).thenReturn(true);
         when(pictures.selectByIds(anyCollection())).thenAnswer(call -> {
             Collection<?> ids=call.getArgument(0);return ids.stream().map(files::get).filter(Objects::nonNull).toList();
@@ -73,6 +74,29 @@ class RecallSearchServiceTest {
         verifyNoInteractions(quota);
         when(quota.tryAcquire(any(),anyLong())).thenReturn(false);
         assertThatThrownBy(() -> service.create(99,"蓝色")).hasMessageContaining("今天找图次数已用完");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void refundsQuotaAndDiscardsSessionWhenSearchIsUnavailable(boolean embeddingFailure) {
+        RecallEmbedder embedding = mock(RecallEmbedder.class);
+        RecallIndex unavailableIndex = mock(RecallIndex.class);
+        if (embeddingFailure) {
+            when(embedding.embedAll(anyList())).thenThrow(new IllegalStateException());
+        } else {
+            when(embedding.embedAll(anyList())).thenReturn(List.of(v));
+            when(unavailableIndex.search(any(), any(), any(), anyInt())).thenThrow(new IllegalStateException());
+        }
+        service = new RecallSearchService(user -> new RecallScope(user, spaces.get()), assets, unavailableIndex,
+                pictures, quota, embedding, picker, store, mock(ModelUsageService.class),
+                Clock.fixed(now, ZoneOffset.UTC), Runnable::run, Duration.ofSeconds(1), "flash");
+
+        assertThatThrownBy(() -> service.create(99, "蓝色"))
+                .isInstanceOf(com.li.lipicturecloud.exception.BusinessException.class)
+                .hasMessage("绫页暂时连不上，请稍后再试");
+        verify(quota).tryAcquire(RecallQuota.Kind.SEARCH, 99);
+        verify(quota).release(RecallQuota.Kind.SEARCH, 99);
+        assertThat(sessions).isEmpty();
     }
 
     @Test void eachUserOnlySeesOwnScopeAndCannotReadOtherSession() {

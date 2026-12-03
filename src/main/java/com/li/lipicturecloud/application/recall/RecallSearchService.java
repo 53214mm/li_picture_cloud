@@ -40,10 +40,18 @@ public class RecallSearchService {
     public Created create(long userId,String input) {
         String query=input == null ? "" : input.strip();
         ThrowUtils.throwIf(query.isEmpty() || query.codePointCount(0,query.length()) > 200, ErrorCode.PARAMS_ERROR,"请用 1～200 字描述");
-        ThrowUtils.throwIf(!quota.tryAcquire(RecallQuota.Kind.SEARCH,userId),ErrorCode.OPERATION_ERROR,"今天找图次数已用完");
+        var debitDay = quota.forCurrentDay();
+        ThrowUtils.throwIf(!debitDay.tryAcquire(RecallQuota.Kind.SEARCH,userId),ErrorCode.OPERATION_ERROR,"今天找图次数已用完");
         var scope=scopes.resolve(userId);
         var terms=RecallTerms.of(query);
-        var hits=index.search(scope,embedder.embedAll(List.of(query)).getFirst(),terms,200);
+        List<RecallHit> hits;
+        try {
+            hits = index.search(scope, embedder.embedAll(List.of(query)).getFirst(), terms, 200);
+        } catch (RuntimeException unavailable) {
+            debitDay.release(RecallQuota.Kind.SEARCH, userId);
+            log.warn("recall_search_unavailable error={}", unavailable.getClass().getSimpleName());
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "绫页暂时连不上，请稍后再试");
+        }
         Set<Long> ready=assets.existingReadySegments(hits.stream().map(RecallHit::segmentId).toList());
         Map<Long,Long> versions=new LinkedHashMap<>();
         for (var hit:hits) if (ready.contains(hit.segmentId())) versions.putIfAbsent(hit.assetId(),hit.segmentId());
