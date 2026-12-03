@@ -24,8 +24,8 @@ test('创建后轮询，直到 done', async () => {
   assert.equal(c.state.phase, 'searching')
   assert.equal(timer.queue[0].ms, 1500)
   await timer.queue.shift().fn()
-  assert.equal(c.state.phase, 'done')
-  assert.equal(c.state.items.length, 1)
+  assert.equal(c.state.one.phase, 'done')
+  assert.equal(c.state.one.items.length, 1)
 })
 
 test('没找到时展示模型说明，整理中的数量保留', async () => {
@@ -35,8 +35,8 @@ test('没找到时展示模型说明，整理中的数量保留', async () => {
   }
   const c = createRecallSearchController({ api, timer: fakeTimer() })
   await c.search('猫')
-  assert.equal(c.state.phase, 'empty')
-  assert.equal(c.state.note, '没有符合的对象')
+  assert.equal(c.state.one.phase, 'empty')
+  assert.equal(c.state.one.note, '没有符合的对象')
   assert.equal(c.state.scopeHint, '还有 3 张图在整理，这次只查了已经整理好的部分')
 })
 
@@ -53,7 +53,7 @@ test('新查询开始后迟到的旧结果无效', async () => {
   await c.search('new')
   finish({ done: true, items: [{ assetId: 'old' }] })
   await old
-  assert.equal(c.state.items[0].assetId, 'new')
+  assert.equal(c.state.one.items[0].assetId, 'new')
 })
 
 test('额度错误显示后端提示', async () => {
@@ -72,4 +72,83 @@ test('40 次轮询仍未完成会结束等待', async () => {
   while (timer.queue.length) await timer.queue.shift().fn()
   assert.equal(c.state.phase, 'error')
   assert.match(c.state.errorText,/太久/)
+})
+
+const rows = (start, length) => Array.from({ length }, (_, i) => ({ assetId: start + i }))
+test('默认看同类，暂停后切换使用原会话和已取得的结果', async () => {
+  const calls = []
+  const timer = fakeTimer()
+  const api = {
+    create: async q => { calls.push(['create', q]); return { searchId: 'same', view: 'many' } },
+    get: async (id, view, cursor) => {
+      calls.push([id, view, cursor])
+      if (view === 'one') return { done: true, items: [], note: '没有找到' }
+      return cursor === 0 ? { items: rows(1,5), shownCount:5, done:false, hasMore:true }
+        : { items:rows(6,7), shownCount:12, done:true, totalCount:12, hasMore:false }
+    }
+  }
+  const c = createRecallSearchController({api,timer})
+  await c.search('报错')
+  assert.equal(c.state.view,'many')
+  assert.equal(c.state.many.items.length,5)
+  assert.equal(c.state.many.total,null)
+  await timer.queue.shift().fn()
+  assert.equal(c.state.many.total,12)
+  assert.equal(c.state.many.items.length,12)
+  await c.switchView('one')
+  assert.equal(c.state.one.phase,'empty')
+  await c.switchView('many')
+  assert.equal(c.state.query,'报错')
+  assert.deepEqual(calls,[['create','报错'],['same','many',0],['same','many',5],['same','one',0]])
+})
+test('继续看按 12 张翻页，重复项不重复渲染', async () => {
+  const calls=[]
+  const c=createRecallSearchController({api:{
+    create:async()=>({searchId:'s',view:'many'}),
+    get:async(_,view,cursor)=>{
+      calls.push(cursor)
+      const items=cursor===24 ? rows(25,2) : rows(cursor+1,12)
+      if(cursor===12) items.splice(0,0,{assetId:12})
+      return {items,done:true,totalCount:26,shownCount:Math.min(26,cursor+12),hasMore:cursor<24}
+    }
+  },timer:fakeTimer()})
+  await c.search('截图')
+  assert.equal(c.state.many.items.length,12)
+  assert.equal(c.state.many.hasMore,true)
+  await c.loadMore()
+  assert.equal(c.state.many.items.length,24)
+  await c.loadMore()
+  assert.deepEqual(c.state.many.items,rows(1,26))
+  assert.equal(c.state.many.hasMore,false)
+  assert.deepEqual(calls,[0,12,24])
+})
+test('两个视图独立显示空结果',async()=>{
+  const c=createRecallSearchController({api:{create:async()=>({searchId:'s',view:'many'}),get:async()=>({items:[],done:true,hasMore:false,totalCount:0,note:'没有找到'})},timer:fakeTimer()})
+  await c.search('橘猫')
+  assert.equal(c.state.many.phase,'empty')
+  await c.switchView('one')
+  assert.equal(c.state.one.phase,'empty')
+})
+
+test('前页素材失效后重新核对已显示卡片，按原始游标继续看',async()=>{
+  let replaced=false
+  const calls=[]
+  const c=createRecallSearchController({api:{
+    create:async()=>({searchId:'s',view:'many'}),
+    get:async(_,view,cursor)=>{
+      calls.push(cursor)
+      const ranked=rows(1,26)
+      const eligible=ranked.slice(cursor).filter(item=>!replaced || item.assetId!==1)
+      const items=eligible.slice(0,12)
+      const nextCursor=items.at(-1)?.assetId ?? 26
+      return {items,shownCount:nextCursor-(replaced?1:0),nextCursor,totalCount:replaced?25:26,done:true,hasMore:nextCursor<26}
+    }
+  },timer:fakeTimer()})
+  await c.search('截图')
+  replaced=true
+  await c.loadMore()
+  assert.deepEqual(c.state.many.items,rows(2,24))
+  await c.loadMore()
+  assert.deepEqual(c.state.many.items,rows(2,25))
+  assert.deepEqual(calls,[0,12,0,13,25])
 })
