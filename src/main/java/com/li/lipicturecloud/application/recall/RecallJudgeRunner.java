@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.util.*;
 import java.util.concurrent.*;
 
+@lombok.extern.slf4j.Slf4j
 @RequiredArgsConstructor
 public class RecallJudgeRunner {
     private final RecallVisibility visibility;
@@ -28,45 +29,76 @@ public class RecallJudgeRunner {
         int judged = 0;
         int emptyRun = 0;
         boolean stop = false;
-        boolean failed = false;
+        int failedBatches = 0;
         int size = config.judgeBatchSize();
         int total = Math.ceilDiv(limit, size);
-        save(s, JudgeProgress.State.RUNNING, judged, emptyRun, matches);
-        while (!stop && !failed && judged < total) {
+        save(s, JudgeProgress.State.RUNNING, judged, emptyRun, failedBatches, matches);
+        while (!stop && judged < total) {
             int wave = Math.min(config.judgeParallel(), total - judged);
             var futures = new ArrayList<CompletableFuture<Batch>>();
             for (int i = judged; i < judged + wave; i++) {
                 var ids = ranked.subList(i * size, Math.min(limit, (i + 1) * size));
-                try {
-                    futures.add(CompletableFuture.supplyAsync(() -> judgeBatch(s, ids), batchExecutor)
-                            .orTimeout(config.judgeTimeout().toMillis(), TimeUnit.MILLISECONDS));
-                } catch (RejectedExecutionException busy) {
-                    futures.add(CompletableFuture.failedFuture(busy));
-                }
+                futures.add(submitWithRetry(s, ids, i + 1));
             }
-            for (var future : futures) {
+            for (int i = 0; i < futures.size(); i++) {
+                Batch batch;
                 try {
-                    Batch batch = future.join();
-                    matches.addAll(batch.matches());
-                    emptyRun = batch.matches().isEmpty() ? emptyRun + 1 : 0;
-                    if (emptyRun >= 2) stop = true;
-                    var u = batch.usage();
-                    if (u != null) usage.recordSuccess(s.userId(), ModelTask.RECALL_JUDGE, null, ModelProvider.DASHSCOPE,
-                            u.model(), CostSource.PLATFORM, new ModelUsageSnapshot(u.inputTokens(), u.outputTokens(), null, null));
-                } catch (CompletionException e) {
-                    failed = true;
-                    usage.recordFailure(s.userId(), ModelTask.RECALL_JUDGE, null, ModelProvider.DASHSCOPE,
-                            config.judgeModel(), CostSource.PLATFORM, "JUDGE_FAILED");
+                    batch = futures.get(i).join();
+                } catch (CompletionException failure) {
+                    failedBatches++;
+                    logFailure(s, judged + i + 1, 2, failure);
+                    continue;
                 }
+                matches.addAll(batch.matches());
+                emptyRun = batch.matches().isEmpty() ? emptyRun + 1 : 0;
+                if (emptyRun >= 2) stop = true;
+                var u = batch.usage();
+                if (u != null) usage.recordSuccess(s.userId(), ModelTask.RECALL_JUDGE, null, ModelProvider.DASHSCOPE,
+                        u.model(), CostSource.PLATFORM, new ModelUsageSnapshot(u.inputTokens(), u.outputTokens(), null, null));
             }
             judged += wave;
-            save(s, JudgeProgress.State.RUNNING, judged, emptyRun, matches);
+            save(s, JudgeProgress.State.RUNNING, judged, emptyRun, failedBatches, matches);
         }
-        save(s, failed ? JudgeProgress.State.FAILED : JudgeProgress.State.DONE, judged, emptyRun, matches);
+        save(s, failedBatches == 0 ? JudgeProgress.State.DONE : JudgeProgress.State.FAILED, judged, emptyRun, failedBatches, matches);
     }
 
-    private void save(RecallSearch s, JudgeProgress.State state, int judged, int emptyRun, List<JudgeProgress.Match> matches) {
-        store.saveJudge(s.id(), new JudgeProgress(state, judged, emptyRun, List.copyOf(matches), clock.instant()));
+    private void save(RecallSearch s, JudgeProgress.State state, int judged, int emptyRun, int failedBatches, List<JudgeProgress.Match> matches) {
+        store.saveJudge(s.id(), new JudgeProgress(state, judged, emptyRun, failedBatches, List.copyOf(matches), clock.instant()));
+    }
+
+    private CompletableFuture<Batch> submitWithRetry(RecallSearch s, List<Long> ids, int batchNo) {
+        // Recording a failure may do I/O. Keep it off CompletableFuture's shared timeout thread.
+        return attempt(s, ids).exceptionallyComposeAsync(first -> {
+            logFailure(s, batchNo, 1, first);
+            return attempt(s, ids);
+        });
+    }
+
+    private CompletableFuture<Batch> attempt(RecallSearch s, List<Long> ids) {
+        try {
+            return CompletableFuture.supplyAsync(() -> judgeBatch(s, ids), batchExecutor)
+                    .orTimeout(config.judgeTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException busy) {
+            return CompletableFuture.failedFuture(busy);
+        }
+    }
+
+    private void logFailure(RecallSearch s, int batchNo, int attemptNo, Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+        String type = cause.getClass().getSimpleName();
+        String code = cause instanceof TimeoutException ? "TIMEOUT" : type;
+        if (cause instanceof UnderstandingModel.RetryableException retryable) {
+            code = switch (retryable.code()) {
+                case "RATE_LIMITED", "MODEL_5XX", "MODEL_UNAVAILABLE", "PARSE_ERROR" -> retryable.code();
+                default -> "MODEL_ERROR";
+            };
+        }
+        if (code.isEmpty() || code.length() > 64) code = "BATCH_ERROR";
+        log.warn("recall_judge_batch_failed search={} batch={} attempt={} error={} code={}",
+                s.id().substring(0, Math.min(8, s.id().length())), batchNo, attemptNo, type, code);
+        usage.recordFailure(s.userId(), ModelTask.RECALL_JUDGE, null, ModelProvider.DASHSCOPE,
+                config.judgeModel(), CostSource.PLATFORM, code);
     }
 
     private Batch judgeBatch(RecallSearch s, List<Long> ids) {

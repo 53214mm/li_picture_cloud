@@ -196,7 +196,7 @@ class RecallSearchServiceTest {
     void progress(String id, JudgeProgress.State state, int count, Instant updatedAt) {
         List<JudgeProgress.Match> matches = store.sessions.get(id).rankedAssetIds().stream().limit(count)
                 .map(a->new JudgeProgress.Match(a,"理由")).toList();
-        store.saveJudge(id,new JudgeProgress(state,1,0,matches,updatedAt));
+        store.saveJudge(id,new JudgeProgress(state,1,0,0,matches,updatedAt));
     }
     @Test void pagesAcross26VisibleMatches() {
         String id=createMatches(26);
@@ -249,7 +249,7 @@ class RecallSearchServiceTest {
     @Test void hidesBatchReasonWhenAnUnmatchedInputHasBeenReplaced() {
         String id=createMatches(2);
         var ranked=store.sessions.get(id).rankedAssetIds();
-        store.saveJudge(id,new JudgeProgress(JudgeProgress.State.DONE,1,0,
+        store.saveJudge(id,new JudgeProgress(JudgeProgress.State.DONE,1,0,0,
                 List.of(new JudgeProgress.Match(ranked.getFirst(),"可能引用另一张图的文本")),now));
         var other=assets.findByIds(List.of(ranked.getLast())).getFirst();
         ready(other.pictureId(),5);

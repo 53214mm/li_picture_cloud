@@ -101,7 +101,7 @@ public class RecallSearchService {
 
     private void ensureJudge(RecallSearch s) {
         if (store.findJudge(s.id()).isPresent() || !store.tryStart(s.id(), "judge")) return;
-        var started = new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, List.of(), clock.instant());
+        var started = new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, 0, List.of(), clock.instant());
         store.saveJudge(s.id(), started);
         try {
             coordinator.execute(() -> {
@@ -114,7 +114,7 @@ public class RecallSearchService {
     private void failJudge(RecallSearch s, JudgeProgress started) {
         var current = store.findJudge(s.id()).orElse(started);
         store.saveJudge(s.id(), new JudgeProgress(JudgeProgress.State.FAILED, current.judgedBatches(),
-                current.emptyRun(), current.matches(), clock.instant()));
+                current.emptyRun(), current.failedBatches(), current.matches(), clock.instant()));
     }
 
     private void ensurePick(RecallSearch s) {
@@ -227,7 +227,7 @@ public class RecallSearchService {
 
     private Results many(RecallSearch s, RecallScope scope, int cursor, long pending) {
         var progress = store.findJudge(s.id()).orElseGet(() ->
-                new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, List.of(), s.createdAt()));
+                new JudgeProgress(JudgeProgress.State.RUNNING, 0, 0, 0, List.of(), s.createdAt()));
         var state = progress.state();
         if (state == JudgeProgress.State.RUNNING && progress.updatedAt().isBefore(
                 clock.instant().minus(config.judgeTimeout().multipliedBy(2)).minusSeconds(10))) {

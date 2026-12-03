@@ -46,7 +46,7 @@ class RedisRecallSearchStoreTest {
     @Test void independentStateAndAtomicStartsExpireAfterHalfAnHour() {
         var store = new RedisRecallSearchStore(redis, json);
         var pick = new PickResult(PickResult.State.DONE, List.of(), "没有找到", now);
-        var judge = new JudgeProgress(JudgeProgress.State.RUNNING, 1, 0, List.of(), now);
+        var judge = new JudgeProgress(JudgeProgress.State.RUNNING, 1, 0, 0, List.of(), now);
         store.save(base);
         assertThat(store.tryStart(id,"pick")).isTrue();
         assertThat(store.tryStart(id,"pick")).isFalse();

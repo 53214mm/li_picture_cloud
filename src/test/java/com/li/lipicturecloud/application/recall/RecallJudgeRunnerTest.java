@@ -11,7 +11,13 @@ import java.util.stream.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 class RecallJudgeRunnerTest {
+    private static final String QUERY = "private-test-query-812";
+    final java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+    int failuresBeforeSuccess = 2;
+    boolean assemblyFailure;
+
     final RecallProperties config = mock(RecallProperties.class);
     final RecallVisibility visibility = mock(RecallVisibility.class);
     final ModelUsageService usage = mock(ModelUsageService.class);
@@ -39,6 +45,7 @@ class RecallJudgeRunnerTest {
         when(visibility.currentSegments(any(),any(),anyList())).thenAnswer(call -> {
             Map<Long,AssetSegment> result = new HashMap<>();
             List<Long> ids = call.getArgument(2);
+            if (assemblyFailure && ids.getFirst()==21L) throw new IllegalStateException(QUERY);
             for (long id : ids) if (!replaced.contains(id))
                 result.put(id,new AssetSegment(id+1000,id,1,new Understanding(""+id,"","","",List.of()),"flash","v"));
             return result;
@@ -49,7 +56,12 @@ class RecallJudgeRunnerTest {
             if (reverse && batch==1) assertThat(thirdReturned.await(2,TimeUnit.SECONDS)).isTrue();
             completed.add(batch);
             if (batch==3) thirdReturned.countDown();
-            if (batch==failedBatch) throw new IllegalStateException();
+            if (batch==failedBatch) {
+                if (attempts.incrementAndGet() <= failuresBeforeSuccess)
+                    throw new UnderstandingModel.RetryableException("RATE_LIMITED");
+                return new JudgeModel.Result(List.of(new JudgeModel.Match(1,"一"),new JudgeModel.Match(2,"二"),
+                        new JudgeModel.Match(3,"三")), "flash",1,2);
+            }
             return new JudgeModel.Result(emptyBatches.contains(batch) ? List.of() :
                     List.of(new JudgeModel.Match(1,"命中")), "flash",1,2);
         });
@@ -57,7 +69,7 @@ class RecallJudgeRunnerTest {
     JudgeProgress run(int count,Executor executor) {
         var ids = LongStream.rangeClosed(1,count).boxed().toList();
         var versions = ids.stream().collect(Collectors.toMap(id->id,id->id+1000));
-        var search = new RecallSearch("x",1,"查",now,RecallSearch.View.MANY,ids,Map.of(),versions,0);
+        var search = new RecallSearch("x",1,QUERY,now,RecallSearch.View.MANY,ids,Map.of(),versions,0);
         new RecallJudgeRunner(visibility, user -> new RecallScope(user,List.of()), model,store,usage,
                 Clock.fixed(now,ZoneOffset.UTC),executor,config).run(search);
         return updates.getLast();
@@ -66,6 +78,7 @@ class RecallJudgeRunnerTest {
         emptyBatches.addAll(List.of(3,4));
         var result=run(200,Runnable::run);
         assertThat(result.state()).isEqualTo(JudgeProgress.State.DONE);
+        assertThat(result.failedBatches()).isZero();
         assertThat(result.judgedBatches()).isEqualTo(6);
         assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,21L,81L,101L);
         assertThat(updates).extracting(JudgeProgress::judgedBatches).contains(3,6);
@@ -87,18 +100,65 @@ class RecallJudgeRunnerTest {
             assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,21L,41L);
         }
     }
-    @Test void retainsSuccessfulSiblingsAndStopsOnFailure() {
+    @Test void successfulRetryPreservesBatchOrder() {
         failedBatch=2;
-        var result=run(121,Runnable::run);
-        assertThat(result.state()).isEqualTo(JudgeProgress.State.FAILED);
-        assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,41L);
-        verify(usage).recordFailure(anyLong(),any(),any(),any(),anyString(),any(),anyString());
+        failuresBeforeSuccess=1;
+        var result=run(60,Runnable::run);
+        assertThat(result.state()).isEqualTo(JudgeProgress.State.DONE);
+        assertThat(result.failedBatches()).isZero();
+        assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,21L,22L,23L,41L);
+        verify(usage).recordFailure(anyLong(),any(),any(),any(),anyString(),any(),eq("RATE_LIMITED"));
     }
+
+    @Test void exhaustedBatchContinuesUntilTwoSuccessfulEmptyBatches(org.springframework.boot.test.system.CapturedOutput output) {
+        failedBatch=2;
+        emptyBatches.addAll(List.of(3,4));
+        var result=run(180,Runnable::run);
+        assertThat(result.state()).isEqualTo(JudgeProgress.State.FAILED);
+        assertThat(result.failedBatches()).isOne();
+        assertThat(result.judgedBatches()).isEqualTo(6);
+        assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,81L,101L);
+        verify(usage,times(2)).recordFailure(anyLong(),any(),any(),any(),anyString(),any(),eq("RATE_LIMITED"));
+        assertThat(output.getAll()).contains("recall_judge_batch_failed", "batch=2 attempt=1",
+                "batch=2 attempt=2", "error=RetryableException code=RATE_LIMITED").doesNotContain(QUERY);
+    }
+
+    @Test void assemblyExceptionIsRetriedAndLaterBatchesContinue() {
+        assemblyFailure=true;
+        var result=run(80,Runnable::run);
+        assertThat(result.state()).isEqualTo(JudgeProgress.State.FAILED);
+        assertThat(result.failedBatches()).isOne();
+        assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,41L,61L);
+        verify(usage,times(2)).recordFailure(anyLong(),any(),any(),any(),anyString(),any(),eq("IllegalStateException"));
+    }
+
+    @Test void timeoutOnSecondBatchRecoversOnRetry() {
+        when(config.judgeTimeout()).thenReturn(Duration.ofMillis(100));
+        var submissions=new java.util.concurrent.atomic.AtomicInteger();
+        List<Runnable> delayed=new CopyOnWriteArrayList<>();
+        var result=run(60, task -> {
+            if (submissions.incrementAndGet()==2) delayed.add(task);
+            else task.run();
+        });
+        delayed.forEach(Runnable::run);
+        assertThat(result.state()).isEqualTo(JudgeProgress.State.DONE);
+        assertThat(result.failedBatches()).isZero();
+        assertThat(result.matches()).extracting(JudgeProgress.Match::assetId).containsExactly(1L,21L,41L);
+        verify(usage).recordFailure(anyLong(),any(),any(),any(),anyString(),any(),eq("TIMEOUT"));
+    }
+
     @Test void queuedBatchTimesOutAndCannotPublishLate() {
         when(config.judgeTimeout()).thenReturn(Duration.ofMillis(30));
         List<Runnable> tasks=new ArrayList<>();
         assertThat(run(1,tasks::add).state()).isEqualTo(JudgeProgress.State.FAILED);
         tasks.forEach(Runnable::run);
         verifyNoInteractions(model);
+    }
+    @Test void oldRedisProgressDefaultsToZeroFailedBatches() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+        var old = json.readValue("""
+                {"state":"RUNNING","judgedBatches":3,"emptyRun":1,"matches":[],"updatedAt":"2026-12-01T00:00:00Z"}
+                """, JudgeProgress.class);
+        assertThat(old.failedBatches()).isZero();
     }
 }
