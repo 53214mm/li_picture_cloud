@@ -84,7 +84,7 @@ app:
     enabled: ${RECALL_ENABLED:false}
     chat-endpoint: ${RECALL_CHAT_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}
     embedding-endpoint: ${RECALL_EMBEDDING_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings}
-    api-key: ${DASHSCOPE_API_KEY:}
+    api-key: ${DASHSCOPE_API_KEY:${spring.ai.dashscope.api-key:}}
     understand-model: ${RECALL_UNDERSTAND_MODEL:qwen3.8-flash}
     pick-model: ${RECALL_PICK_MODEL:qwen3.8-flash}
     embedding-model: ${RECALL_EMBEDDING_MODEL:qwen3.7-text-embedding}
