@@ -15,7 +15,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import static com.li.lipicturecloud.application.recall.RecallSearch.PickState.*;
+import static com.li.lipicturecloud.application.recall.PickResult.State.*;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -66,11 +66,21 @@ public class RecallSearchService {
         });
         var ranked=List.copyOf(versions.keySet());
         long pending=assets.countUnready(userId,scope.spaceIds());
-        var search=new RecallSearch(UUID.randomUUID().toString(),userId,query,clock.instant(),ranked,matches,
-                versions,ranked.isEmpty()?DONE:RUNNING,List.of(),ranked.isEmpty()?"没有找到":null,pending);
+        var search = new RecallSearch(UUID.randomUUID().toString(), userId, query, clock.instant(),
+                RecallSearch.View.ONE, ranked, matches, versions, pending);
         store.save(search);
-        if (!ranked.isEmpty()) startPicking(search);
+        ensurePick(search);
         return new Created(search.id(),"one",pending);
+    }
+
+    private void ensurePick(RecallSearch s) {
+        if (store.findPick(s.id()).isPresent() || !store.tryStart(s.id(), "pick")) return;
+        if (s.rankedAssetIds().isEmpty()) {
+            store.savePick(s.id(), finished(DONE, List.of(), "没有找到"));
+            return;
+        }
+        store.savePick(s.id(), finished(RUNNING, List.of(), null));
+        startPicking(s);
     }
 
     private void startPicking(RecallSearch s) {
@@ -78,7 +88,7 @@ public class RecallSearchService {
             CompletableFuture.supplyAsync(() -> pick(s),executor)
                     .orTimeout(timeout.toMillis(),TimeUnit.MILLISECONDS)
                     .whenComplete((result,error) -> {
-                        if(error==null) store.save(result);
+                        if(error==null) store.savePick(s.id(), result);
                         else finishFailure(s,error);
                     });
         } catch (RejectedExecutionException busy) { finishFailure(s,busy); }
@@ -87,11 +97,11 @@ public class RecallSearchService {
     private void finishFailure(RecallSearch s,Throwable error) {
         Throwable cause=error instanceof CompletionException ? error.getCause() : error;
         var state=cause instanceof TimeoutException ? TIMED_OUT : FAILED;
-        store.save(finished(s,state,List.of(),"绫页这次没来得及细看，先按相似度给你最接近的几张"));
+        store.savePick(s.id(), finished(state,List.of(),"绫页这次没来得及细看，先按相似度给你最接近的几张"));
 
     }
 
-    private RecallSearch pick(RecallSearch s) {
+    private PickResult pick(RecallSearch s) {
         List<Long> top=s.rankedAssetIds().stream().limit(20).toList();
         var visible=visible(s,scopes.resolve(s.userId()),top);
         var segments=assets.findFirstSegments(visible.assets().keySet());
@@ -105,7 +115,7 @@ public class RecallSearchService {
             candidates.add(new PickModel.Candidate(number,asset.capturedAt(),segment.understanding()));
             originalNumbers.put(number,i+1);
         }
-        if(candidates.isEmpty()) return finished(s,DONE,List.of(),"没有找到");
+        if(candidates.isEmpty()) return finished(DONE,List.of(),"没有找到");
         PickModel.Result result;
         try {
             result=picker.pick(s.query(),candidates);
@@ -118,11 +128,11 @@ public class RecallSearchService {
                 CostSource.PLATFORM,new ModelUsageSnapshot(result.inputTokens(),result.outputTokens(),null,null));
         var picks=result.picks().stream().filter(p -> originalNumbers.containsKey(p.number()))
                 .map(p -> new PickModel.Pick(originalNumbers.get(p.number()),p.reason())).limit(3).toList();
-        return finished(s,DONE,picks,result.note());
+        return finished(DONE,picks,result.note());
     }
 
-    private static RecallSearch finished(RecallSearch s,RecallSearch.PickState state,List<PickModel.Pick> picks,String note) {
-        return new RecallSearch(s.id(),s.userId(),s.query(),s.createdAt(),s.rankedAssetIds(),s.hitTerms(),s.segmentOf(),state,picks,note,s.pendingInScope());
+    private PickResult finished(PickResult.State state, List<PickModel.Pick> picks, String note) {
+        return new PickResult(state, picks, note, clock.instant());
     }
 
     @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -131,10 +141,11 @@ public class RecallSearchService {
         var s=store.find(id).filter(v -> v.userId()==userId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND_ERROR,"不存在"));
         var scope=scopes.resolve(userId);
         long pending=assets.countUnready(userId,scope.spaceIds());
-        if(s.pickState()==RUNNING && clock.instant().isBefore(s.createdAt().plus(timeout).plusSeconds(1))) {
+        var pickResult = store.findPick(id).orElse(new PickResult(RUNNING, List.of(), null, s.createdAt()));
+        if(pickResult.state()==RUNNING && clock.instant().isBefore(pickResult.updatedAt().plus(timeout).plusSeconds(1))) {
             return new Results(List.of(),0,null,false,pending,null);
         }
-        boolean fallback=s.pickState()!=DONE;
+        boolean fallback=pickResult.state()!=DONE;
         List<Long> ranked=s.rankedAssetIds();
         var visible=visible(s,scope,ranked);
         boolean changed=ranked.stream().limit(20).anyMatch(a -> !visible.assets().containsKey(a));
@@ -142,7 +153,7 @@ public class RecallSearchService {
         if(fallback) {
             ranked.stream().filter(visible.assets()::containsKey).limit(3).forEach(a -> chosen.put(a,literal(s,a)));
         } else {
-            for(var pick:s.picks()) {
+            for(var pick:pickResult.picks()) {
                 if(pick.number()<1 || pick.number()>Math.min(20,ranked.size())) continue;
                 long a=ranked.get(pick.number()-1);
                 if(visible.assets().containsKey(a)) chosen.put(a,changed?literal(s,a):pick.reason());
@@ -156,7 +167,7 @@ public class RecallSearchService {
             return new RecallResultItem(a.id(),a.origin().name(),a.pictureId(),thumbnail,a.width(),a.height(),
                     a.capturedAt(),p==null?a.fileName():p.getName(),e.getValue());
         }).toList();
-        String note=changed?(items.isEmpty()?"没有找到":null):s.note();
+        String note=changed?(items.isEmpty()?"没有找到":null):pickResult.note();
         if(fallback && note==null) note="绫页这次没来得及细看，先按相似度给你最接近的几张";
         return new Results(items,items.size(),items.size(),true,pending,note);
     }

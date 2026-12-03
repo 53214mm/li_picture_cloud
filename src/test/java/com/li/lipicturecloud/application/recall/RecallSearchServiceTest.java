@@ -32,12 +32,8 @@ class RecallSearchServiceTest {
     final Map<Long,Picture> files=new HashMap<>();
     final PickModel picker=mock(PickModel.class);
     final RecallQuota quota=mock(RecallQuota.class);
-    final Map<String,RecallSearch> sessions=new ConcurrentHashMap<>();
     final AtomicReference<List<Long>> spaces=new AtomicReference<>(List.of(5L));
-    final RecallSearchStore store=new RecallSearchStore() {
-        public void save(RecallSearch s){ sessions.put(s.id(),s); }
-        public Optional<RecallSearch> find(String id){return Optional.ofNullable(sessions.get(id));}
-    };
+    final InMemoryRecallSearchStore store = new InMemoryRecallSearchStore();
     RecallSearchService service;
     long own;
     RecallSearchService service(Executor executor,Duration timeout) {
@@ -96,7 +92,7 @@ class RecallSearchServiceTest {
                 .hasMessage("绫页暂时连不上，请稍后再试");
         verify(quota).tryAcquire(RecallQuota.Kind.SEARCH, 99);
         verify(quota).release(RecallQuota.Kind.SEARCH, 99);
-        assertThat(sessions).isEmpty();
+        assertThat(store.sessions).isEmpty();
     }
 
     @Test void eachUserOnlySeesOwnScopeAndCannotReadOtherSession() {
@@ -128,20 +124,20 @@ class RecallSearchServiceTest {
         var s=service.create(99,"蓝色");ready(21,5);
         assertThat(service.get(99,s.searchId(),"one").items()).isEmpty();
         index.upsert(List.of(new IndexedSegment(1,999,AssetOrigin.CLOUD,null,5L,now,Set.of(),v,v)));
-        var next=service.create(99,"蓝色");assertThat(sessions.get(next.searchId()).rankedAssetIds()).containsExactly(own);
+        var next=service.create(99,"蓝色");assertThat(store.sessions.get(next.searchId()).rankedAssetIds()).containsExactly(own);
     }
 
     @Test void unreadyCandidatesAreExcludedAndCounted() {
         assets.upsertCloudPending(21,5,99,now,16,9);
         var s=service.create(99,"晶石");
-        assertThat(s.pendingInScope()).isOne(); assertThat(sessions.get(s.searchId()).rankedAssetIds()).isEmpty();
+        assertThat(s.pendingInScope()).isOne(); assertThat(store.sessions.get(s.searchId()).rankedAssetIds()).isEmpty();
         assertThat(service.get(99,s.searchId(),"one").note()).isEqualTo("没有找到");verifyNoInteractions(picker);
     }
 
     @Test void pickerFailureFallsBackToBoundedLiteralReasons() {
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
         var s=service.create(99,"晶石");
-        assertThat(sessions.get(s.searchId()).pickState()).isEqualTo(RecallSearch.PickState.FAILED);
+        assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.FAILED);
         assertThat(service.get(99,s.searchId(),"one").items().getFirst().reason()).contains("晶石");
     }
 
@@ -149,8 +145,8 @@ class RecallSearchServiceTest {
         var queue=new ArrayList<Runnable>();
         service=service(queue::add,Duration.ofMillis(25));
         var s=service.create(99,"晶石");
-        for(int i=0;i<200 && sessions.get(s.searchId()).pickState()==RecallSearch.PickState.RUNNING;i++) Thread.sleep(5);
-        assertThat(sessions.get(s.searchId()).pickState()).isEqualTo(RecallSearch.PickState.TIMED_OUT);
+        for(int i=0;i<200 && store.findPick(s.searchId()).orElseThrow().state()==PickResult.State.RUNNING;i++) Thread.sleep(5);
+        assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.TIMED_OUT);
         queue.getFirst().run();
         assertThat(service.get(99,s.searchId(),"one").items()).hasSize(1);verifyNoInteractions(picker);
     }
