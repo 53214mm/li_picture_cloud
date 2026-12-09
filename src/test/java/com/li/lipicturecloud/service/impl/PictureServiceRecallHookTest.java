@@ -94,6 +94,7 @@ class PictureServiceRecallHookTest {
         ValueOperations<String,String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenAnswer(call -> payload.get());
+        when(values.get("lipicturecloud:listPictureVOByPage:version")).thenReturn("1");
         doAnswer(call -> { payload.set(call.getArgument(1)); return null; })
                 .when(values).set(anyString(), anyString(), anyLong(), eq(TimeUnit.SECONDS));
         when(hooks.statusByPictureIds(List.of(id))).thenReturn(Map.of(id,"FAILED"));

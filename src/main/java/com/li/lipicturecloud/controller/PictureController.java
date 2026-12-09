@@ -51,7 +51,6 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.LongAdder;
 
 
 @Slf4j
@@ -82,15 +81,17 @@ public class PictureController {
                     .expireAfterWrite(5L, TimeUnit.MINUTES)
                     .build();
 
-    /** 缓存版本号（每次图片变更递增，旧版本 key 自然失效） */
-    private final LongAdder cacheVersion = new LongAdder();
+    private static final String LIST_VERSION_KEY = "lipicturecloud:listPictureVOByPage:version";
 
-    /** 清除全部缓存（图片变更时调用，递增版本使 Redis 旧缓存失效） */
     private void clearListCache() {
-        cacheVersion.increment();
-        LOCAL_CACHE.invalidateAll();
+        try {
+            stringRedisTemplate.opsForValue().increment(LIST_VERSION_KEY);
+        } catch (RuntimeException ex) {
+            log.warn("Redis 图片列表版本更新失败，已清理本地缓存", ex);
+        } finally {
+            LOCAL_CACHE.invalidateAll();
+        }
     }
-
 
     /**
      * 上传图片（可重新上传）
@@ -232,7 +233,6 @@ public class PictureController {
     @PostMapping("/list/page/vo")
     public BaseResponse<Page<PictureVO>> listPictureVOByPage(@RequestBody PictureQueryRequest pictureQueryRequest,
                                                              HttpServletRequest request) {
-        long current = pictureQueryRequest.getCurrent();
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
@@ -249,12 +249,13 @@ public class PictureController {
             authorizationAccessService.check(
                     SpaceUserPermissionConstant.PICTURE_VIEW, spaceId, null, null, request);
         }
-        // 查询数据库
-        Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
-                pictureService.getQueryWrapper(pictureQueryRequest));
+        return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
+    }
 
-        // 获取封装类
-        return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
+    private Page<PictureVO> loadPicturePage(PictureQueryRequest query, HttpServletRequest request) {
+        Page<Picture> page = pictureService.page(new Page<>(query.getCurrent(), query.getPageSize()),
+                pictureService.getQueryWrapper(query));
+        return pictureService.getPictureVOPage(page, request);
     }
 
     /**
@@ -263,7 +264,6 @@ public class PictureController {
     @PostMapping("/list/page/vo/cache")
     public BaseResponse<Page<PictureVO>> listPictureVOByPageWithCache(@RequestBody PictureQueryRequest pictureQueryRequest,
                                                              HttpServletRequest request) {
-        long current = pictureQueryRequest.getCurrent();
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
@@ -282,19 +282,29 @@ public class PictureController {
         }
 
         // 构造查询条件的 MD5 哈希作为缓存键（含版本号，版本递增时旧缓存自然失效）
-        long version = cacheVersion.sum();
+        String version;
+        try {
+            version = stringRedisTemplate.opsForValue().get(LIST_VERSION_KEY);
+        } catch (RuntimeException ex) {
+            log.warn("Redis 图片列表版本读取失败，直接查询数据库", ex);
+            version = null;
+        }
+        if (version == null) {
+            return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
+        }
         String queryCondition = JSONUtil.toJsonStr(pictureQueryRequest);
         String hashKey = DigestUtils.md5DigestAsHex(queryCondition.getBytes(StandardCharsets.UTF_8));
-        String cacheKey = String.format("listPictureVOByPage:v%d:%s", version, hashKey);
-        String redisKey = String.format("lipicturecloud:listPictureVOByPage:v%d:%s", version, hashKey);
+        // 新命名空间隔离升级前使用进程内版本号的旧页。
+        String cacheKey = "lipicturecloud:listPictureVOByPage:shared:v" + version + ":" + hashKey;
 
         String cachedResult = LOCAL_CACHE.getIfPresent(cacheKey);
         if (cachedResult == null) {
             try {
-                cachedResult = stringRedisTemplate.opsForValue().get(redisKey);
+                cachedResult = stringRedisTemplate.opsForValue().get(cacheKey);
                 if (cachedResult != null) LOCAL_CACHE.put(cacheKey, cachedResult);
             } catch (Exception e) {
                 log.warn("Redis 查询失败，降级查询数据库: {}", e.getMessage());
+                return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
             }
         }
         if (cachedResult != null) {
@@ -305,15 +315,13 @@ public class PictureController {
         }
 
         // 3. 查询数据库
-        Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
-                pictureService.getQueryWrapper(pictureQueryRequest));
-        Page<PictureVO> pictureVOPage = pictureService.getPictureVOPage(picturePage, request);
+        Page<PictureVO> pictureVOPage = loadPicturePage(pictureQueryRequest, request);
 
         // 尝试写入两级缓存（Redis 写入失败不影响响应）
         try {
             String jsonResult = JSONUtil.toJsonStr(pictureVOPage);
             int cacheExpireTime = 300 + RandomUtil.randomInt(0, 300);
-            stringRedisTemplate.opsForValue().set(redisKey, jsonResult, cacheExpireTime, TimeUnit.SECONDS);
+            stringRedisTemplate.opsForValue().set(cacheKey, jsonResult, cacheExpireTime, TimeUnit.SECONDS);
             LOCAL_CACHE.put(cacheKey, jsonResult);
         } catch (Exception e) {
             log.warn("Redis 写入失败，仅缓存到本地: {}", e.getMessage());

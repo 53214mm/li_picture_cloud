@@ -13,6 +13,7 @@ import com.li.lipicturecloud.manager.auth.SpaceAuthorizationAccessService;
 import com.li.lipicturecloud.manager.auth.model.SpaceUserPermissionConstant;
 import com.li.lipicturecloud.model.dto.picture.PictureEditByBatchRequest;
 import com.li.lipicturecloud.model.dto.picture.PictureQueryRequest;
+import com.li.lipicturecloud.model.dto.picture.PictureUploadByBatchRequest;
 import com.li.lipicturecloud.model.entity.Picture;
 import com.li.lipicturecloud.model.entity.Space;
 import com.li.lipicturecloud.model.entity.User;
@@ -37,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +59,9 @@ class PictureControllerBatchCacheTest {
     private static final long SPACE_ID = 7L;
     private static final long PICTURE_ID = 9L;
 
+    private static final String VERSION_KEY = "lipicturecloud:listPictureVOByPage:version";
+    private final AtomicLong sharedVersion = new AtomicLong();
+    private ValueOperations<String, String> values;
     private PictureController controller;
     private PictureService pictureService;
     private SpaceAuthorizationAccessService authorizationAccessService;
@@ -75,7 +80,7 @@ class PictureControllerBatchCacheTest {
         UserService userService = mock(UserService.class);
         authorizationAccessService = mock(SpaceAuthorizationAccessService.class);
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        ValueOperations<String, String> values = mock(ValueOperations.class);
+        values = mock(ValueOperations.class);
         request = mock(HttpServletRequest.class);
         redisEntries = new LinkedHashMap<>();
         redisReads = new ArrayList<>();
@@ -114,9 +119,11 @@ class PictureControllerBatchCacheTest {
         when(redisTemplate.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenAnswer(invocation -> {
             String key = invocation.getArgument(0);
+            if (VERSION_KEY.equals(key)) return Long.toString(sharedVersion.get());
             redisReads.add(key);
             return redisEntries.get(key);
         });
+        when(values.increment(VERSION_KEY)).thenAnswer(invocation -> sharedVersion.incrementAndGet());
         doAnswer(invocation -> {
             redisEntries.put(invocation.getArgument(0), invocation.getArgument(1));
             return null;
@@ -243,6 +250,41 @@ class PictureControllerBatchCacheTest {
         assertThat(cached.getData().getRecords().getFirst()).isInstanceOf(PictureVO.class);
         verifyDatabaseReads(1);
         assertThat(redisReads).hasSize(redisHit ? 2 : 1);
+    }
+
+    @Test
+    void restartedProcessSeesTheNewPageAfterBothProcessesInvalidate() {
+        var upload = new PictureUploadByBatchRequest();
+        assertBefore(readCachedPage());
+        controller.uploadPictureByBatch(upload, request);
+        assertBefore(readCachedPage());
+
+        var restarted = new PictureController();
+        for (String field : List.of("pictureService", "spaceService", "userService",
+                "authorizationAccessService", "stringRedisTemplate")) {
+            ReflectionTestUtils.setField(restarted, field, ReflectionTestUtils.getField(controller, field));
+        }
+        controller = restarted;
+        storedPicture.setName("new upload");
+        controller.uploadPictureByBatch(upload, request);
+        assertThat(readCachedPage().getName()).isEqualTo("new upload");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void missingOrUnavailableVersionBypassesBothCaches(boolean offline) {
+        assertBefore(readCachedPage());
+        if (offline) {
+            when(values.get(VERSION_KEY)).thenThrow(new IllegalStateException("offline"));
+        } else {
+            when(values.get(VERSION_KEY)).thenReturn(null);
+        }
+        var entries = Map.copyOf(redisEntries);
+        storedPicture.setName("latest");
+        assertThat(readCachedPage().getName()).isEqualTo("latest");
+        assertThat(readCachedPage().getName()).isEqualTo("latest");
+        verifyDatabaseReads(3);
+        assertThat(redisEntries).isEqualTo(entries);
     }
 
     private BaseResponse<Page<PictureVO>> readCachedResponse() {
