@@ -10,6 +10,8 @@ export function createRecallSearchController({ api, timer = globalThis, interval
   let pending = false
   let attempts = 0
   let cursor = 0
+  let displayBatch = 1
+  const batchByAsset = new Map()
   let received = []
   let serverMore = false
 
@@ -30,7 +32,12 @@ export function createRecallSearchController({ api, timer = globalThis, interval
   }
   function showMany() {
     const many = state.many
-    many.items = received.slice(0, many.target)
+    // 预取的卡片只在首次显示时归段，重读已显示的前缀时沿用原段。
+    many.items = received.slice(0, many.target).map(item => {
+      const id = String(item.assetId)
+      if (!batchByAsset.has(id)) batchByAsset.set(id, displayBatch)
+      return { ...item, batch: batchByAsset.get(id) }
+    })
     many.hasMore = serverMore || received.length > many.target
     many.phase = many.items.length ? 'done' : (many.done ? 'empty' : 'loading')
   }
@@ -114,6 +121,8 @@ export function createRecallSearchController({ api, timer = globalThis, interval
     Object.assign(state, { phase: 'searching', query, searchId: '', view: '', scopeHint: '', errorText: '',
       one: blankOne(), many: blankMany() })
     received = []
+    displayBatch = 1
+    batchByAsset.clear()
     cursor = 0
     serverMore = false
     try {
@@ -130,6 +139,7 @@ export function createRecallSearchController({ api, timer = globalThis, interval
     const many = state.many
     if (state.view !== 'many' || pending || !many.hasMore) return
     dispose()
+    displayBatch++
     many.target += pageSize
     showMany()
     if (many.items.length < many.target && serverMore) await poll()

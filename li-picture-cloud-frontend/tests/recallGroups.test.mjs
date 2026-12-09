@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupByDay, countText } from '../src/utils/recallGroups.js'
+import * as recallGroups from '../src/utils/recallGroups.js'
+const { groupByDay, countText } = recallGroups
 
 test('按上海时区的日期从近到远分组，组内也从近到远', () => {
   const items = [
@@ -29,4 +30,15 @@ test('毫秒时间戳和 ISO 使用同一上海自然日', () => {
     { assetId: 2, capturedAt: '2026-11-28T00:00:00Z' }], { now: new Date('2026-12-03') })
   assert.deepEqual(groups.map(g => g.label), ['11月28日'])
   assert.deepEqual(groups[0].items.map(i => i.assetId), [2,1])
+})
+
+test('续看的同日图片只在新段内按时间排序', () => {
+  const card = (batch, hour) => ({
+    batch, assetId: hour, capturedAt: Date.UTC(2026, 11, 8, hour)
+  })
+  const parts = recallGroups.groupByBatchAndDay([card(1, 5), card(1, 10), card(2, 1), card(2, 8)],
+    { now: new Date('2026-12-09') })
+  assert.deepEqual(parts.map(part => part.title), ['', '继续看 · 又找到 2 张'])
+  assert.deepEqual(parts.map(part => part.groups[0].label), ['12月8日', '12月8日'])
+  assert.deepEqual(parts.map(part => part.groups[0].items.map(item => item.assetId)), [[10, 5], [8, 1]])
 })

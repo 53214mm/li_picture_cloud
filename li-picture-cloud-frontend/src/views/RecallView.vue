@@ -24,19 +24,22 @@
       <p v-if="state.view === 'many'">{{ countText({ shown: part.items.length, total: part.total }) }}</p>
       <h2 v-if="part.phase === 'empty'">没有找到</h2>
       <p v-if="part.note && !(part.phase === 'empty' && part.note === '没有找到')">{{ part.note }}</p>
-      <div v-for="group in groups" :key="group.key">
-        <h2 v-if="group.label">{{ group.label }}</h2>
-        <div class="results">
-          <article v-for="item in group.items" :key="item.assetId" class="result">
-            <component :is="item.pictureId ? RouterLink : 'div'"
-                       v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
-              <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
-                   :style="{ aspectRatio: item.width > 0 && item.height > 0 ? item.width + '/' + item.height : 'auto' }" />
-              <h2>{{ item.fileName || (item.pictureId ? '查看图片' : '本机截图') }}</h2>
-            </component>
-            <small>{{ item.origin === 'CLOUD' ? '云空间' : '本机截图' }} · {{ formatDate(item.capturedAt) }}</small>
-            <p v-if="item.reason">绫页：{{ item.reason }}</p>
-          </article>
+      <div v-for="batch in batches" :key="batch.batch" class="recall-batch">
+        <h2 v-if="batch.title" class="batch-title">{{ batch.title }}</h2>
+        <div v-for="group in batch.groups" :key="`${batch.batch}-${group.key}`">
+          <h2 v-if="group.label">{{ group.label }}</h2>
+          <div class="results">
+            <article v-for="item in group.items" :key="item.assetId" class="result">
+              <component :is="item.pictureId ? RouterLink : 'div'"
+                         v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
+                <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
+                     :style="{ aspectRatio: item.width > 0 && item.height > 0 ? item.width + '/' + item.height : 'auto' }" />
+                <h2>{{ item.fileName || (item.pictureId ? '查看图片' : '本机截图') }}</h2>
+              </component>
+              <small>{{ item.origin === 'CLOUD' ? '云空间' : '本机截图' }} · {{ formatDate(item.capturedAt) }}</small>
+              <p v-if="item.reason">绫页：{{ item.reason }}</p>
+            </article>
+          </div>
         </div>
       </div>
       <button v-if="state.view === 'many' && part.hasMore" class="btn btn-outline more" @click="loadMore">继续看</button>
@@ -49,7 +52,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
-import { countText, groupByDay } from '@/utils/recallGroups'
+import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
 import { formatDate } from '@/utils/date'
 
 const query = ref('')
@@ -57,8 +60,8 @@ const input = ref(null)
 const tabs = [{ value: 'one', label: '找一张' }, { value: 'many', label: '看同类' }]
 const { state, search, switchView, loadMore, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
 const part = computed(() => state.view === 'many' ? state.many : state.one)
-const groups = computed(() => state.view === 'many' ? groupByDay(part.value.items)
-  : [{ key: 'one', label: '', items: part.value.items }])
+const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(part.value.items)
+  : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: part.value.items }] }])
 function submit() { if (query.value.trim()) search(query.value.trim()) }
 onMounted(() => input.value?.focus())
 onBeforeUnmount(dispose)
@@ -72,6 +75,7 @@ onBeforeUnmount(dispose)
 .view-tabs { display: flex; margin-block: 1.5rem 1rem; border-bottom: 1px solid var(--gray-200); }
 .view-tabs button { font: inherit; padding: .6rem 1.1rem; color: inherit; background: transparent; border: 0; border-bottom: 2px solid transparent; cursor: pointer; }
 .view-tabs button[aria-selected="true"] { font-weight: 700; border-bottom-color: currentColor; }
+.batch-title { margin-block: 2rem 1rem; padding-top: 1rem; border-top: 1px solid var(--gray-200); }
 .more { margin-top: 1.5rem; }
 .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.2rem; margin-top: 1.5rem; }
 .result { padding: 1rem; border: 1px solid #a5aab266; border-radius: .75rem; overflow-wrap: anywhere; }

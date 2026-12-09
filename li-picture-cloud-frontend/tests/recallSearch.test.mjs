@@ -118,7 +118,7 @@ test('继续看按 12 张翻页，重复项不重复渲染', async () => {
   await c.loadMore()
   assert.equal(c.state.many.items.length,24)
   await c.loadMore()
-  assert.deepEqual(c.state.many.items,rows(1,26))
+  assert.deepEqual(c.state.many.items.map(item => item.assetId), rows(1,26).map(item => item.assetId))
   assert.equal(c.state.many.hasMore,false)
   assert.deepEqual(calls,[0,12,24])
 })
@@ -147,8 +147,20 @@ test('前页素材失效后重新核对已显示卡片，按原始游标继续�
   await c.search('截图')
   replaced=true
   await c.loadMore()
-  assert.deepEqual(c.state.many.items,rows(2,24))
+  assert.deepEqual(c.state.many.items.map(item => item.assetId), rows(2,24).map(item => item.assetId))
+  assert.deepEqual(c.state.many.items.map(item => item.batch), [...Array(11).fill(1), ...Array(13).fill(2)])
   await c.loadMore()
-  assert.deepEqual(c.state.many.items,rows(2,25))
+  assert.deepEqual(c.state.many.items.map(item => item.assetId), rows(2,25).map(item => item.assetId))
+  assert.equal(c.state.many.items.at(-1).batch, 3)
   assert.deepEqual(calls,[0,12,0,13,25])
+})
+
+test('预先收到但尚未显示的卡片属于点继续看后的新段', async () => {
+  const c = createRecallSearchController({ api: {
+    create: async () => ({ searchId: 's', view: 'many' }),
+    get: async () => ({ items: rows(1, 15), shownCount: 15, done: true, hasMore: false })
+  }, timer: fakeTimer() })
+  await c.search('截图')
+  await c.loadMore()
+  assert.deepEqual(c.state.many.items.map(item => item.batch), [...Array(12).fill(1), 2, 2, 2])
 })
