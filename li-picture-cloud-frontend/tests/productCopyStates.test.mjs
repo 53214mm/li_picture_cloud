@@ -12,6 +12,7 @@ import { createRenderer, h, nextTick } from 'vue'
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 const sourceUrl = path => new URL(`../src/${path}`, import.meta.url).href
 const apiNames = [
+  'useRouter', 'listPictureByPage', 'reviewPicture', 'deletePicture', 'getPictureTagCategory', 'uploadPictureByBatch',
   'createRecipeFromTemplate', 'deleteRecipe', 'disableRecipe', 'dryRunRecipe',
   'enableRecipe', 'executeRecipe', 'getRecipeDetail', 'listRecipeCapabilities',
   'listRecipeExecutions', 'listRecipes', 'listRecipeTemplates', 'publishRecipeVersion',
@@ -68,6 +69,8 @@ async function compileComponent(path, overrides = {}) {
   assert.deepEqual(errors, [], `${path} must parse`)
   const aliases = {
     vue: import.meta.resolve('vue'),
+    'vue-router': boundaryUrl,
+    '@/utils/date': sourceUrl('utils/date.js'),
     '@/constants/modelGateway': sourceUrl('constants/modelGateway.js'),
     '@/utils/companion': sourceUrl('utils/companion.js')
   }
@@ -327,3 +330,16 @@ for (const outcome of ['success', 'error']) {
   })
 }
 }
+
+test('图片列表加载后四个审核按钮只显示状态名', async t => {
+  const { root } = await mount(t, 'views/PictureManageView.vue', {
+    useRouter: () => ({}),
+    useUserStore: () => ({ isAdmin: true }),
+    getPictureTagCategory: async () => ({ categoryList: [] }),
+    listPictureByPage: async () => ({ records: [{ id: '1', name: '已加载图片', reviewStatus: 1 }], total: 1 })
+  })
+  await flush()
+  assert.ok(descendants(root).some(node => node.tag === 'img' && node.props.alt === '已加载图片'))
+  const tabs = descendants(root).filter(node => node.tag === 'button' && node.props.class?.includes('tab-btn'))
+  assert.deepEqual(tabs.map(text), ['全部', '待审核', '已通过', '已拒绝'])
+})
