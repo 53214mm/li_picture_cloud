@@ -18,20 +18,12 @@ spring:
       - org.springframework.ai.model.ollama.autoconfigure.OllamaEmbeddingAutoConfiguration
       - org.springframework.ai.model.ollama.autoconfigure.OllamaChatAutoConfiguration
       - org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
-      - org.springframework.ai.mcp.client.common.autoconfigure.McpToolCallbackAutoConfiguration
   ai:
     dashscope:
       api-key: test-key
     qianfan:
       api-key: test-key
       Bearer: test-token
-    mcp:
-      client:
-        enabled: false
-        sse:
-          connections:
-            mxai-mcp-server:
-              url: http://127.0.0.1:1
 
 cos:
   client:
@@ -40,9 +32,6 @@ cos:
     secretKey: test-secret-key
     region: ap-test
     bucket: test-bucket
-
-mxai:
-  api-key: test-key
 
 app:
   recall:
@@ -53,8 +42,6 @@ app:
     feeding-enabled: true
     processing-timeout: 5m
     nutrition-policy: METADATA_ONLY
-  mcp:
-    enabled: false
   collaboration:
     store: memory
 

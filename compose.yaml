@@ -134,7 +134,6 @@ services:
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?DASHSCOPE_API_KEY is required}
       QIANFAN_API_KEY: ${QIANFAN_API_KEY:?QIANFAN_API_KEY is required}
       QIANFAN_BEARER_TOKEN: ${QIANFAN_BEARER_TOKEN:?QIANFAN_BEARER_TOKEN is required}
-      MXAI_API_KEY: ${MXAI_API_KEY:?MXAI_API_KEY is required}
     depends_on:
       mysql:
         condition: service_healthy

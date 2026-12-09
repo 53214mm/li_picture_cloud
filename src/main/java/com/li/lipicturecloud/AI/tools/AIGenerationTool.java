@@ -8,9 +8,7 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
 /**
- * AI 空间集成工具 —— 将 MCP 生成的图片保存到用户私有空间。
- * <p>
- * MCP 生成工具（generate_image / generate_video 等）由 PicAgent 直接注入 ToolCallbackProvider，不在此处包装。
+ * AI 助手工具：用户明确给出外部图片 URL 并要求保存时，把图片保存到当前用户的私有空间。
  */
 @Component
 @RequiredArgsConstructor

@@ -62,7 +62,6 @@ class DeploymentArtifactsTest {
                 "api-key: ${DASHSCOPE_API_KEY}",
                 "api-key: ${QIANFAN_API_KEY}",
                 "Bearer: ${QIANFAN_BEARER_TOKEN}",
-                "api-key: ${MXAI_API_KEY}",
                 "nutrition-policy: ${COMPANION_NUTRITION_POLICY}",
                 "vision-endpoint: ${COMPANION_VISION_ENDPOINT}",
                 "vision-provider: ${COMPANION_VISION_PROVIDER}",

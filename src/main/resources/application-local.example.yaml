@@ -29,9 +29,6 @@ pgvector:
     distance-type: ${PGVECTOR_DISTANCE_TYPE:COSINE_DISTANCE}
     max-document-batch-size: ${PGVECTOR_MAX_DOCUMENT_BATCH_SIZE:10000}
 
-mxai:
-  api-key: ${MXAI_API_KEY:}
-
 app:
   recall:
     # 本地要先 docker compose -f compose.pgvector.yaml up -d

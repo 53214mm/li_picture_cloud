@@ -17,7 +17,6 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.ToolCallbackProvider;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -31,7 +30,6 @@ import java.util.stream.Collectors;
 public class ToolCallAgent extends ReActAgent {
 
     private ToolCallback[] availableTools;
-    private ToolCallbackProvider mcpToolProvider;  // 每次 think() 时动态刷新，保持 Session 活跃
     private ChatResponse toolCallChatResponse;
     private final ToolCallingManager toolCallingManager;
     private final ChatOptions chatOptions;
@@ -56,15 +54,10 @@ public class ToolCallAgent extends ReActAgent {
         List<Message> messageList = getMessageList();
         Prompt prompt = new Prompt(messageList, this.chatOptions);
         try {
-            // 本地工具 + MCP Provider（由 Spring AI 内部管理 Session，避免过期）
-            var promptCall = getChatClient().prompt(prompt)
+            ChatResponse chatResponse = getChatClient().prompt(prompt)
                     .system(getSystemPrompt())
-                    .toolCallbacks(availableTools);
-            if (mcpToolProvider != null) {
-                promptCall = promptCall.toolCallbacks(mcpToolProvider);
-            }
-
-            ChatResponse chatResponse = promptCall.call().chatResponse();
+                    .toolCallbacks(availableTools)
+                    .call().chatResponse();
             this.toolCallChatResponse = chatResponse;
             AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
             List<AssistantMessage.ToolCall> toolCallList = assistantMessage.getToolCalls();

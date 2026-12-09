@@ -1,6 +1,6 @@
 package com.li.lipicturecloud;
 
-import com.li.lipicturecloud.AI.config.RefreshableMcpToolProvider;
+import org.springframework.ai.tool.ToolCallback;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,13 +19,13 @@ class LiPictureCloudApplicationTests {
     private Environment environment;
 
     @Autowired
-    private RefreshableMcpToolProvider mcpToolProvider;
+    private ToolCallback[] allTools;
 
     @Test
     void contextLoads() {
         assertThat(Arrays.asList(environment.getActiveProfiles())).containsExactly("test");
-        assertThat(environment.getProperty("app.mcp.enabled", Boolean.class)).isFalse();
-        assertThat(mcpToolProvider.getToolCallbacks()).isEmpty();
+        assertThat(allTools).extracting(tool -> tool.getToolDefinition().name())
+                .containsOnlyOnce("saveToMySpace")
+                .noneMatch(name -> name.startsWith("generate_"));
     }
-
 }

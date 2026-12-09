@@ -44,7 +44,6 @@ export function backendArguments(classpath, databaseName) {
     '--app.companion.presence.real-enabled=false',
     '--app.creation.artwork-stub=true', '--app.model.credential.connectivity-stub=true',
     '--app.model.credential.language-stub=true', '--app.model.credential.image-stub=true',
-    '--app.mcp.enabled=false', '--spring.ai.mcp.client.enabled=false',
     '--app.collaboration.store=memory'
   ]
 }
