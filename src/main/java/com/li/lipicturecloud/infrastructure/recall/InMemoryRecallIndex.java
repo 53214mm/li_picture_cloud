@@ -29,12 +29,14 @@ public class InMemoryRecallIndex implements RecallIndex {
 
     @Override
     public List<RecallHit> search(RecallScope scope, float[] vector, Set<String> terms, int limit) {
+        var counts = new java.util.HashMap<Long,Integer>();
         return segments.values().stream()
                 .filter(s -> s.origin() == AssetOrigin.DEVICE ? s.ownerUserId() == scope.userId()
                         : scope.spaceIds().contains(s.spaceId()))
                 .map(s -> hit(s, vector, terms))
                 .sorted(Comparator.comparingDouble(RecallHit::score).reversed().thenComparingLong(RecallHit::segmentId))
-                .limit(Math.clamp(limit, 0, 200)).toList();
+                .filter(h -> counts.merge(h.assetId(),1,Integer::sum) <= SEGMENTS_PER_ASSET)
+                .limit(Math.clamp(limit, 0, MAX_SEGMENTS)).toList();
     }
 
     private RecallHit hit(IndexedSegment s, float[] vector, Set<String> terms) {

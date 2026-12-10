@@ -63,8 +63,8 @@ class MybatisAssetRepositoryIntegrationTest {
         long id = pending(9);
         assertThat(assets.replaceSegmentIfClaimed(id, "t1", CONTENT, "m", "v")).isEmpty();
         assets.claim(id, "t1", NOW, NOW.plusSeconds(5));
-        assets.replaceSegmentIfClaimed(id, "t1", CONTENT, "m", "v");
-        assertThat(assets.findFirstSegments(List.of(id)).get(id).understanding()).isEqualTo(CONTENT);
+        long segment = assets.replaceSegmentIfClaimed(id, "t1", CONTENT, "m", "v").orElseThrow().segmentId();
+        assertThat(assets.findSegmentsByIds(List.of(segment)).get(segment).understanding()).isEqualTo(CONTENT);
     }
 
     @Test void completionAndManualRetryRequireExpectedStatus() {

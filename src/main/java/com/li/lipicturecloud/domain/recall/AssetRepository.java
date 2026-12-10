@@ -49,7 +49,6 @@ public interface AssetRepository {
 
     List<Long> findDeleting(int limit);
     Optional<AssetSegment> findSegment(long assetId, int pageNo);
-    Map<Long, AssetSegment> findFirstSegments(Collection<Long> assetIds);
     long countUnready(long ownerUserId, Collection<Long> spaceIds);
 
     /** worker 发现源图消失时，只有当前领取者可以请求删除。 */

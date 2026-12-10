@@ -159,14 +159,6 @@ public class MybatisAssetRepository implements AssetRepository {
                 .eq("assetId", assetId).eq("pageNo", pageNo))).map(this::segment);
     }
 
-    @Override
-    public Map<Long, AssetSegment> findFirstSegments(Collection<Long> assetIds) {
-        if (assetIds.isEmpty()) return Map.of();
-        return segments.selectList(new QueryWrapper<AssetSegmentEntity>().eq("pageNo", 1)
-                .in("assetId", assetIds)).stream().map(this::segment)
-                .collect(Collectors.toMap(AssetSegment::assetId, Function.identity()));
-    }
-
     private UpdateWrapper<AssetEntity> transition(String status) {
         return new UpdateWrapper<AssetEntity>().set("status", status).set("claimToken", null)
                 .set("leaseUntil", null).set("updateTime", Date.from(clock.instant()));

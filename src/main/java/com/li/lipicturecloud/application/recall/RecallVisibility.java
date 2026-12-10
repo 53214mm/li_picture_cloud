@@ -16,8 +16,12 @@ public class RecallVisibility {
 
     Map<Long,AssetSegment> currentSegments(RecallSearch search, RecallScope scope, List<Long> ids) {
         var visible = load(search, scope, ids);
-        var segments = new HashMap<>(assets.findFirstSegments(visible.assets().keySet()));
-        segments.entrySet().removeIf(entry -> !Objects.equals(entry.getValue().id(), search.segmentOf().get(entry.getKey())));
+        var byId = assets.findSegmentsByIds(visible.assets().keySet().stream().map(search.segmentOf()::get).toList());
+        Map<Long,AssetSegment> segments = new HashMap<>();
+        for (var id : visible.assets().keySet()) {
+            var segment = byId.get(search.segmentOf().get(id));
+            if (segment != null && segment.assetId() == id) segments.put(id,segment);
+        }
         return segments;
     }
 

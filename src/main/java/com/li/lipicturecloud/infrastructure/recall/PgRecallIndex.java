@@ -68,19 +68,25 @@ public class PgRecallIndex implements RecallIndex {
     }
 
     private static final String SEARCH = """
-            WITH q AS (SELECT CAST(? AS vector) AS v, CAST(? AS text[]) AS t)
-            SELECT s.segment_id, s.asset_id,
-                   1 - (s.desc_vec <=> q.v) AS d,
-                   1 - (s.text_vec <=> q.v) AS x,
-                   cardinality(ARRAY(SELECT unnest(s.terms) INTERSECT SELECT unnest(q.t)))::float8
-                       / greatest(cardinality(q.t), 1) AS l
-            FROM recall_segment_index s, q
-            WHERE (s.origin = 'DEVICE' AND s.owner_user_id = ?)
-               OR (s.origin = 'CLOUD' AND s.space_id = ANY(?))
-            ORDER BY 0.45 * (1 - (s.desc_vec <=> q.v)) + 0.30 * (1 - (s.text_vec <=> q.v))
-                   + 0.25 * cardinality(ARRAY(SELECT unnest(s.terms) INTERSECT SELECT unnest(q.t)))::float8
-                       / greatest(cardinality(q.t), 1) DESC,
-                     s.segment_id
+            WITH q AS (SELECT CAST(? AS vector) AS v, CAST(? AS text[]) AS t),
+            scored AS (
+                SELECT s.segment_id, s.asset_id,
+                       1 - (s.desc_vec <=> q.v) AS d,
+                       1 - (s.text_vec <=> q.v) AS x,
+                       cardinality(ARRAY(SELECT unnest(s.terms) INTERSECT SELECT unnest(q.t)))::float8
+                           / greatest(cardinality(q.t), 1) AS l
+                FROM recall_segment_index s, q
+                WHERE (s.origin = 'DEVICE' AND s.owner_user_id = ?)
+                   OR (s.origin = 'CLOUD' AND s.space_id = ANY(?))
+            ),
+            ranked AS (
+                SELECT segment_id, asset_id, d, x, l, 0.45 * d + 0.30 * x + 0.25 * l AS score,
+                       row_number() OVER (PARTITION BY asset_id ORDER BY 0.45 * d + 0.30 * x + 0.25 * l DESC, segment_id) AS rn
+                FROM scored
+            )
+            SELECT segment_id, asset_id, d, x, l FROM ranked
+            WHERE rn <= ?
+            ORDER BY score DESC, segment_id
             LIMIT ?
             """;
 
@@ -92,7 +98,8 @@ public class PgRecallIndex implements RecallIndex {
                 ps.setArray(2, connection.createArrayOf("text", queryTerms.toArray(String[]::new)));
                 ps.setLong(3, scope.userId());
                 ps.setArray(4, connection.createArrayOf("bigint", scope.spaceIds().toArray(Long[]::new)));
-                ps.setInt(5, Math.clamp(limit, 0, 200));
+                ps.setInt(5, SEGMENTS_PER_ASSET);
+                ps.setInt(6, Math.clamp(limit, 0, MAX_SEGMENTS));
                 List<RecallHit> hits = new ArrayList<>();
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {

@@ -51,7 +51,7 @@ public class RecallSearchService {
         var terms=RecallTerms.of(query);
         List<RecallHit> hits;
         try {
-            hits = index.search(scope, embedder.embedAll(List.of(query)).getFirst(), terms, 200);
+            hits = index.search(scope, embedder.embedAll(List.of(query)).getFirst(), terms, RecallIndex.MAX_SEGMENTS);
         } catch (RuntimeException unavailable) {
             debitDay.release(RecallQuota.Kind.SEARCH, userId);
             log.warn("recall_search_unavailable error={}", unavailable.getClass().getSimpleName());
@@ -59,12 +59,15 @@ public class RecallSearchService {
         }
         Set<Long> ready=assets.existingReadySegments(hits.stream().map(RecallHit::segmentId).toList());
         Map<Long,Long> versions=new LinkedHashMap<>();
-        for (var hit:hits) if (ready.contains(hit.segmentId())) versions.putIfAbsent(hit.assetId(),hit.segmentId());
-        Map<Long,AssetSegment> segments=assets.findFirstSegments(versions.keySet());
+        for (var hit:hits) {
+            if (ready.contains(hit.segmentId())) versions.putIfAbsent(hit.assetId(),hit.segmentId());
+            if (versions.size() == 200) break;
+        }
+        Map<Long,AssetSegment> segments=assets.findSegmentsByIds(versions.values());
         Map<Long,List<String>> matches=new HashMap<>();
         versions.entrySet().removeIf(e -> {
-            var s=segments.get(e.getKey());
-            if (s==null || s.id()!=e.getValue()) return true;
+            var s=segments.get(e.getValue());
+            if (s==null || s.assetId()!=e.getKey()) return true;
             Set<String> segmentTerms=RecallTerms.of(RecallDocuments.fullText(s.understanding()));
             matches.put(e.getKey(),terms.stream().filter(segmentTerms::contains).limit(3).toList());
             return false;
@@ -148,13 +151,13 @@ public class RecallSearchService {
     private PickResult pick(RecallSearch s) {
         List<Long> top=s.rankedAssetIds().stream().limit(20).toList();
         var visible=visibility.load(s,scopes.resolve(s.userId()),top);
-        var segments=assets.findFirstSegments(visible.assets().keySet());
+        var segments=assets.findSegmentsByIds(visible.assets().keySet().stream().map(s.segmentOf()::get).toList());
         List<PickModel.Candidate> candidates=new ArrayList<>();
         Map<Integer,Integer> originalNumbers=new HashMap<>();
         for (int i=0;i<top.size();i++) {
             var asset=visible.assets().get(top.get(i));
-            var segment=segments.get(top.get(i));
-            if(asset==null || segment==null || segment.id()!=s.segmentOf().get(top.get(i))) continue;
+            var segment=segments.get(s.segmentOf().get(top.get(i)));
+            if(asset==null || segment==null || segment.assetId()!=asset.id()) continue;
             int number=candidates.size()+1;
             candidates.add(new PickModel.Candidate(number,asset.capturedAt(),segment.understanding()));
             originalNumbers.put(number,i+1);

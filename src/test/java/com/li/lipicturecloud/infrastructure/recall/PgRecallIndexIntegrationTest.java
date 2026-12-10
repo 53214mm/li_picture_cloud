@@ -110,4 +110,13 @@ class PgRecallIndexIntegrationTest {
     @Test void migrationIsRepeatable() {
         PgRecallSchema.migrate(pool);
     }
+
+    @Test void fiveSegmentsPerAssetLeaveRoomForOtherAssets() {
+        var vector=vector(new Random(71));
+        for(int i=0;i<8;i++) pg.upsert(List.of(new IndexedSegment(-6001-i,-601,AssetOrigin.CLOUD,null,-1L,Instant.EPOCH,Set.of("命中"),vector,vector)));
+        pg.upsert(List.of(new IndexedSegment(-7001,-701,AssetOrigin.CLOUD,null,-1L,Instant.EPOCH,Set.of(),vector,vector)));
+        var hits=pg.search(SCOPE,vector,Set.of("命中"),1000);
+        assertThat(hits.stream().filter(h->h.assetId()==-601)).hasSize(5);
+        assertThat(hits).extracting(RecallHit::assetId).contains(-701L);
+    }
 }

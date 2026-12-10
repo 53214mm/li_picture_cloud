@@ -44,4 +44,12 @@ class InMemoryRecallIndexTest {
         index.removeByAsset(1);
         assertThat(search(5)).isEmpty();
     }
+
+    @Test void fiveSegmentsPerAssetLeaveRoomForOtherAssets() {
+        for (int i=0;i<8;i++) index.upsert(List.of(device(100+i,7)));
+        index.upsert(List.of(new IndexedSegment(200,2,AssetOrigin.CLOUD,null,2L,Instant.EPOCH,Set.of(),horizontal,vertical)));
+        var hits=search(1000);
+        assertThat(hits.stream().filter(h->h.assetId()==1)).hasSize(5);
+        assertThat(hits).extracting(RecallHit::assetId).contains(2L);
+    }
 }
