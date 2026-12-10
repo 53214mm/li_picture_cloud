@@ -1,6 +1,7 @@
 package com.li.lipicturecloud.service.impl;
 
 import com.github.benmanes.caffeine.cache.Cache;
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
 import com.li.lipicturecloud.controller.PictureController;
 import com.li.lipicturecloud.model.dto.picture.PictureQueryRequest;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.*;
 @Transactional
 class PictureServiceRecallHookTest {
     @Autowired PictureController controller;
+    @Autowired PictureListCache listCache;
     @MockitoBean StringRedisTemplate redis;
     @Autowired PictureService pictures;
     @Autowired SpaceService spaces;
@@ -94,6 +96,7 @@ class PictureServiceRecallHookTest {
         ValueOperations<String,String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(values.get(anyString())).thenAnswer(call -> payload.get());
+        when(values.get("lipicturecloud:listPictureVOByPage:version")).thenReturn("1");
         doAnswer(call -> { payload.set(call.getArgument(1)); return null; })
                 .when(values).set(anyString(), anyString(), anyLong(), eq(TimeUnit.SECONDS));
         when(hooks.statusByPictureIds(List.of(id))).thenReturn(Map.of(id,"FAILED"));
@@ -101,7 +104,7 @@ class PictureServiceRecallHookTest {
                 .getRecords().getFirst().getRecallStatus()).isEqualTo("FAILED");
         assertThat(payload.get()).isNotNull();
         if (redisHit) {
-            ((Cache<?,?>) ReflectionTestUtils.getField(controller, "LOCAL_CACHE")).invalidateAll();
+            ((Cache<?,?>) ReflectionTestUtils.getField(listCache, "localCache")).invalidateAll();
         }
         when(hooks.statusByPictureIds(List.of(id))).thenReturn(Map.of(id,"READY"));
         assertThat(controller.listPictureVOByPageWithCache(query,null).getData()

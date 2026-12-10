@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
 import org.springframework.data.redis.core.ValueOperations;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -69,7 +70,7 @@ class PictureControllerTeamAccessTest {
         ReflectionTestUtils.setField(controller, "spaceService", spaceService);
         ReflectionTestUtils.setField(controller, "userService", userService);
         ReflectionTestUtils.setField(controller, "authorizationAccessService", authorizationAccessService);
-        ReflectionTestUtils.setField(controller, "stringRedisTemplate", redisTemplate);
+        ReflectionTestUtils.setField(controller, "pictureListCache", new PictureListCache(redisTemplate));
     }
 
     @Test

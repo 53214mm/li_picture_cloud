@@ -213,11 +213,6 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-vector-store-pgvector</artifactId>
         </dependency>
-        <!-- Spring AI MCP Client (1.1.x 自带新版 MCP SDK，headers 自动配置可用) -->
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-mcp-client</artifactId>
-        </dependency>
         <!-- 支持结构化输出 -->
         <dependency>
             <groupId>com.github.victools</groupId>

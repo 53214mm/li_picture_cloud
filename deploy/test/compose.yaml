@@ -25,7 +25,7 @@ services:
       PGVECTOR_PASSWORD: ${PGVECTOR_PASSWORD:?PGVECTOR_PASSWORD is required}
       RECALL_ENABLED: ${RECALL_ENABLED:?RECALL_ENABLED is required}
       SPRING_PROFILES_ACTIVE: prod
-      JAVA_TOOL_OPTIONS: -Xms96m -Xmx320m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
+      JAVA_TOOL_OPTIONS: -Xms96m -Xmx320m -XX:MaxMetaspaceSize=192m -XX:+ExitOnOutOfMemoryError
       MYSQL_HOST: lipicturecloud-mysql
       MYSQL_PORT: 3306
       REDIS_HOST: lipicturecloud-redis
@@ -36,7 +36,7 @@ services:
       timeout: 5s
       retries: 12
       start_period: 90s
-    mem_limit: 512m
+    mem_limit: 640m
     networks: [app]
     logging: *default-logging
 

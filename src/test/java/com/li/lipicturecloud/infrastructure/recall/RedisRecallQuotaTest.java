@@ -42,6 +42,52 @@ class RedisRecallQuotaTest {
 
     @AfterAll static void close() { connectionFactory.destroy(); }
 
+    @Test void refundsOnlyUsedQuota() {
+        long user = java.util.UUID.randomUUID().getLeastSignificantBits();
+        Clock clock = Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC);
+        var quota = new RedisRecallQuota(redis, clock, 3, 2);
+        String key = "recall:quota:SEARCH:" + user + ":20300101";
+        try {
+            quota.release(RecallQuota.Kind.SEARCH, user);
+            assertThat(redis.hasKey(key)).isFalse();
+            assertThat(quota.tryAcquire(RecallQuota.Kind.SEARCH, user)).isTrue();
+            assertThat(quota.tryAcquire(RecallQuota.Kind.SEARCH, user)).isTrue();
+            quota.release(RecallQuota.Kind.SEARCH, user);
+            assertThat(redis.opsForValue().get(key)).isEqualTo("1");
+            quota.release(RecallQuota.Kind.SEARCH, user);
+            quota.release(RecallQuota.Kind.SEARCH, user);
+            assertThat(redis.opsForValue().get(key)).isEqualTo("0");
+        } finally {
+            redis.delete(key);
+        }
+    }
+
+    @Test void lateFailureRefundsTheOriginalShanghaiDay() {
+        long user = java.util.UUID.randomUUID().getLeastSignificantBits();
+        Instant midnight = Instant.parse("2030-01-01T16:00:00Z");
+        var current = new java.util.concurrent.atomic.AtomicReference<>(midnight.minusSeconds(1));
+        Clock clock = mockClock(current);
+        var quota = new RedisRecallQuota(redis, clock, 3, 2);
+        var originalDay = quota.forCurrentDay();
+        String prefix = "recall:quota:SEARCH:" + user + ":";
+        try {
+            assertThat(originalDay.tryAcquire(RecallQuota.Kind.SEARCH, user)).isTrue();
+            current.set(midnight);
+            assertThat(quota.tryAcquire(RecallQuota.Kind.SEARCH, user)).isTrue();
+            originalDay.release(RecallQuota.Kind.SEARCH, user);
+            assertThat(redis.opsForValue().get(prefix + "20300101")).isEqualTo("0");
+            assertThat(redis.opsForValue().get(prefix + "20300102")).isEqualTo("1");
+        } finally {
+            redis.delete(java.util.List.of(prefix + "20300101", prefix + "20300102"));
+        }
+    }
+
+    private Clock mockClock(java.util.concurrent.atomic.AtomicReference<Instant> current) {
+        var clock = org.mockito.Mockito.mock(Clock.class);
+        org.mockito.Mockito.when(clock.instant()).thenAnswer(ignored -> current.get());
+        return clock;
+    }
+
     @Test void limitIsAtomicAndResetsAtShanghaiMidnight() {
         long user = java.util.UUID.randomUUID().getMostSignificantBits();
         Clock clock=Clock.fixed(Instant.parse("2030-01-01T15:59:59Z"),ZoneOffset.UTC);

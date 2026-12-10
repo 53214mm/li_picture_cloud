@@ -42,9 +42,10 @@ public class RecallController {
 
     @GetMapping("/searches/{id}")
     public BaseResponse<com.li.lipicturecloud.application.recall.RecallSearchService.Results> get(
-            @PathVariable String id,@RequestParam(defaultValue="one") String view,HttpServletRequest request) {
+            @PathVariable String id,@RequestParam(defaultValue="one") String view,
+            @RequestParam(defaultValue="0") int cursor,HttpServletRequest request) {
         requireEnabled();
-        return ResultUtils.success(searches.getObject().get(users.getLoginUser(request).getId(),id,view));
+        return ResultUtils.success(searches.getObject().get(users.getLoginUser(request).getId(),id,view,cursor));
     }
 
     private void requireEnabled() {

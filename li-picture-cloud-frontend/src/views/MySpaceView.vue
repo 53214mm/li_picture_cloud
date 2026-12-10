@@ -63,7 +63,7 @@
 
       <section v-if="groups.privateSpaces.length" class="ai-section">
         <div class="section-heading">
-          <div><h2>AI 助手</h2><p>用于个人图片的智能生成、分析与管理。</p></div>
+          <div><h2>AI 助手</h2><p>搜索公开图库、分析图片，或将图片链接保存到私有空间。</p></div>
           <button class="btn btn-outline btn-sm" @click="$refs.aiPanel?.clearHistory()">清空对话</button>
         </div>
         <div class="ai-card"><AiAgentPanel :key="userStore.currentUser?.id" ref="aiPanel" :user-id="userStore.currentUser?.id" /></div>

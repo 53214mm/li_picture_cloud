@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AiToolPolicyTest {
 
     @Test
-    void tellsTheModelNotToSaveMcpGenerationTwice() throws NoSuchMethodException {
+    void limitsSavingToExplicitlyRequestedUrls() throws NoSuchMethodException {
         Tool saveTool = AIGenerationTool.class
                 .getMethod("saveToMySpace", String.class, String.class)
                 .getAnnotation(Tool.class);
@@ -20,6 +20,7 @@ class AiToolPolicyTest {
                 .contains("用户明确提供")
                 .doesNotContain("MCP 生成图片后调用");
         assertThat(systemPrompt)
-                .contains("MCP 生图结果由后端自动保存，不要再次调用 saveToMySpace");
+                .contains("只有用户明确给出图片 URL 并要求保存时，才调用 saveToMySpace")
+                .doesNotContain("MCP", "generate_image", "get_task_status");
     }
 }

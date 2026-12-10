@@ -33,7 +33,7 @@ test('API fixture command pins profiles, local stores, demo behavior and every e
     '--app.companion.presence.real-enabled=false',
     '--app.creation.artwork-stub=true', '--app.model.credential.connectivity-stub=true',
     '--app.model.credential.language-stub=true', '--app.model.credential.image-stub=true',
-    '--spring.ai.mcp.client.enabled=false', '--app.mcp.enabled=false', '--app.collaboration.store=memory'
+    '--app.collaboration.store=memory'
   ]) assert.ok(args.includes(option), option)
   assert.equal(API_E2E_URL, 'http://127.0.0.1:18124/api')
   assert.equal(API_E2E_OPT_IN, 'owned-test-e2e')

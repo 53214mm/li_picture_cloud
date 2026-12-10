@@ -32,20 +32,27 @@ class RecallSearchServiceTest {
     final Map<Long,Picture> files=new HashMap<>();
     final PickModel picker=mock(PickModel.class);
     final RecallQuota quota=mock(RecallQuota.class);
-    final Map<String,RecallSearch> sessions=new ConcurrentHashMap<>();
     final AtomicReference<List<Long>> spaces=new AtomicReference<>(List.of(5L));
-    final RecallSearchStore store=new RecallSearchStore() {
-        public void save(RecallSearch s){ sessions.put(s.id(),s); }
-        public Optional<RecallSearch> find(String id){return Optional.ofNullable(sessions.get(id));}
-    };
+    final InMemoryRecallSearchStore store = new InMemoryRecallSearchStore();
     RecallSearchService service;
     long own;
+    final IntentModel classifier = mock(IntentModel.class);
+    final RecallJudgeRunner judge = mock(RecallJudgeRunner.class);
+    final com.li.lipicturecloud.config.RecallProperties config = mock(com.li.lipicturecloud.config.RecallProperties.class);
+    Executor intentExecutor = Runnable::run;
+
     RecallSearchService service(Executor executor,Duration timeout) {
-        return new RecallSearchService(user -> new RecallScope(user,user==99?spaces.get():List.of(6L)),assets,index,pictures,quota,
-                texts -> List.of(v),picker,store,mock(ModelUsageService.class),Clock.fixed(now,ZoneOffset.UTC),executor,timeout,"flash");
+        return new RecallSearchService(user -> new RecallScope(user,user==99?spaces.get():List.of(6L)),assets,index,new RecallVisibility(assets,pictures),quota,
+                texts -> List.of(v),picker,store,mock(ModelUsageService.class),Clock.fixed(now,ZoneOffset.UTC),executor,timeout,"flash",classifier,judge,intentExecutor,Runnable::run,config);
     }
 
     @BeforeEach void setup() {
+        when(classifier.classify(anyString())).thenReturn(new IntentModel.Result(IntentModel.Intent.ONE,"flash",1,1));
+        when(config.intentTimeout()).thenReturn(Duration.ofSeconds(1));
+        when(config.judgeTimeout()).thenReturn(Duration.ofSeconds(25));
+        when(config.judgeBatchSize()).thenReturn(20);
+        when(config.manyPageSize()).thenReturn(12);
+        when(quota.forCurrentDay()).thenReturn(quota);
         when(quota.tryAcquire(any(),anyLong())).thenReturn(true);
         when(pictures.selectByIds(anyCollection())).thenAnswer(call -> {
             Collection<?> ids=call.getArgument(0);return ids.stream().map(files::get).filter(Objects::nonNull).toList();
@@ -73,6 +80,29 @@ class RecallSearchServiceTest {
         verifyNoInteractions(quota);
         when(quota.tryAcquire(any(),anyLong())).thenReturn(false);
         assertThatThrownBy(() -> service.create(99,"蓝色")).hasMessageContaining("今天找图次数已用完");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void refundsQuotaAndDiscardsSessionWhenSearchIsUnavailable(boolean embeddingFailure) {
+        RecallEmbedder embedding = mock(RecallEmbedder.class);
+        RecallIndex unavailableIndex = mock(RecallIndex.class);
+        if (embeddingFailure) {
+            when(embedding.embedAll(anyList())).thenThrow(new IllegalStateException());
+        } else {
+            when(embedding.embedAll(anyList())).thenReturn(List.of(v));
+            when(unavailableIndex.search(any(), any(), any(), anyInt())).thenThrow(new IllegalStateException());
+        }
+        service = new RecallSearchService(user -> new RecallScope(user, spaces.get()), assets, unavailableIndex,
+                new RecallVisibility(assets,pictures), quota, embedding, picker, store, mock(ModelUsageService.class),
+                Clock.fixed(now, ZoneOffset.UTC), Runnable::run, Duration.ofSeconds(1), "flash",classifier,judge,intentExecutor,Runnable::run,config);
+
+        assertThatThrownBy(() -> service.create(99, "蓝色"))
+                .isInstanceOf(com.li.lipicturecloud.exception.BusinessException.class)
+                .hasMessage("绫页暂时连不上，请稍后再试");
+        verify(quota).tryAcquire(RecallQuota.Kind.SEARCH, 99);
+        verify(quota).release(RecallQuota.Kind.SEARCH, 99);
+        assertThat(store.sessions).isEmpty();
     }
 
     @Test void eachUserOnlySeesOwnScopeAndCannotReadOtherSession() {
@@ -104,20 +134,20 @@ class RecallSearchServiceTest {
         var s=service.create(99,"蓝色");ready(21,5);
         assertThat(service.get(99,s.searchId(),"one").items()).isEmpty();
         index.upsert(List.of(new IndexedSegment(1,999,AssetOrigin.CLOUD,null,5L,now,Set.of(),v,v)));
-        var next=service.create(99,"蓝色");assertThat(sessions.get(next.searchId()).rankedAssetIds()).containsExactly(own);
+        var next=service.create(99,"蓝色");assertThat(store.sessions.get(next.searchId()).rankedAssetIds()).containsExactly(own);
     }
 
     @Test void unreadyCandidatesAreExcludedAndCounted() {
         assets.upsertCloudPending(21,5,99,now,16,9);
         var s=service.create(99,"晶石");
-        assertThat(s.pendingInScope()).isOne(); assertThat(sessions.get(s.searchId()).rankedAssetIds()).isEmpty();
+        assertThat(s.pendingInScope()).isOne(); assertThat(store.sessions.get(s.searchId()).rankedAssetIds()).isEmpty();
         assertThat(service.get(99,s.searchId(),"one").note()).isEqualTo("没有找到");verifyNoInteractions(picker);
     }
 
     @Test void pickerFailureFallsBackToBoundedLiteralReasons() {
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
         var s=service.create(99,"晶石");
-        assertThat(sessions.get(s.searchId()).pickState()).isEqualTo(RecallSearch.PickState.FAILED);
+        assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.FAILED);
         assertThat(service.get(99,s.searchId(),"one").items().getFirst().reason()).contains("晶石");
     }
 
@@ -125,8 +155,8 @@ class RecallSearchServiceTest {
         var queue=new ArrayList<Runnable>();
         service=service(queue::add,Duration.ofMillis(25));
         var s=service.create(99,"晶石");
-        for(int i=0;i<200 && sessions.get(s.searchId()).pickState()==RecallSearch.PickState.RUNNING;i++) Thread.sleep(5);
-        assertThat(sessions.get(s.searchId()).pickState()).isEqualTo(RecallSearch.PickState.TIMED_OUT);
+        for(int i=0;i<200 && store.findPick(s.searchId()).orElseThrow().state()==PickResult.State.RUNNING;i++) Thread.sleep(5);
+        assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.TIMED_OUT);
         queue.getFirst().run();
         assertThat(service.get(99,s.searchId(),"one").items()).hasSize(1);verifyNoInteractions(picker);
     }
@@ -135,5 +165,122 @@ class RecallSearchServiceTest {
         var queue=new ArrayList<Runnable>();service=service(queue::add,Duration.ofSeconds(5));
         var s=service.create(99,"晶石");spaces.set(List.of());queue.getFirst().run();
         verifyNoInteractions(picker);assertThat(service.get(99,s.searchId(),"one").items()).isEmpty();
+    }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(IntentModel.Intent.class)
+    void startsOnlySelectedViewThenStartsOtherOnce(IntentModel.Intent intent) {
+        when(classifier.classify(anyString())).thenReturn(new IntentModel.Result(intent,"flash",1,1));
+        var created = service.create(99,"晶石");
+        boolean one = intent == IntentModel.Intent.ONE;
+        assertThat(created.view()).isEqualTo(one ? "one" : "many");
+        assertThat(store.findPick(created.searchId()).isPresent()).isEqualTo(one);
+        verify(judge, times(one ? 0 : 1)).run(any());
+        for(int i=0;i<2;i++) service.get(99,created.searchId(),one ? "MANY" : "ONE",0);
+        verify(judge,times(1)).run(any());
+        verify(picker,times(1)).pick(anyString(),anyList());
+        verify(quota).tryAcquire(RecallQuota.Kind.SEARCH,99);
+    }
+
+    @Test void classificationFailureAndTimeoutDefaultToMany() {
+        when(classifier.classify(anyString())).thenThrow(new IllegalStateException());
+        assertThat(service.create(99,"图").view()).isEqualTo("many");
+        intentExecutor = task -> {};
+        when(config.intentTimeout()).thenReturn(Duration.ofMillis(20));
+        assertThat(service(Runnable::run, Duration.ofSeconds(1)).create(99,"图").view()).isEqualTo("many");
+    }
+
+    String createMatches(int count) {
+        for(int i=1;i<count;i++) ready(200+i,5);
+        return service.create(99,"晶石").searchId();
+    }
+    void progress(String id, JudgeProgress.State state, int count, Instant updatedAt) {
+        List<JudgeProgress.Match> matches = store.sessions.get(id).rankedAssetIds().stream().limit(count)
+                .map(a->new JudgeProgress.Match(a,"理由")).toList();
+        store.saveJudge(id,new JudgeProgress(state,1,0,0,matches,updatedAt));
+    }
+    @Test void pagesAcross26VisibleMatches() {
+        String id=createMatches(26);
+        progress(id,JudgeProgress.State.DONE,26,now);
+        var first=service.get(99,id,"many",-1);
+        assertThat(first.items()).hasSize(12);
+        assertThat(first.shownCount()).isEqualTo(12);
+        assertThat(first.totalCount()).isEqualTo(26);
+        assertThat(first.hasMore()).isTrue();
+        assertThat(first.done()).isTrue();
+        var second=service.get(99,id,"many",12);
+        assertThat(second.items()).hasSize(12);
+        assertThat(second.shownCount()).isEqualTo(24);
+        var last=service.get(99,id,"many",24);
+        assertThat(last.items()).hasSize(2);
+        assertThat(last.shownCount()).isEqualTo(26);
+        assertThat(last.hasMore()).isFalse();
+    }
+    @Test void progressGrowsWithoutRepeatsAndCountsOnlyVisibleVersions() {
+        String id=createMatches(15);
+        progress(id,JudgeProgress.State.RUNNING,5,now);
+        var first=service.get(99,id,"many",0);
+        assertThat(first.items()).hasSize(5);
+        assertThat(first.totalCount()).isNull();
+        assertThat(first.done()).isFalse();
+        assertThat(first.hasMore()).isTrue();
+        progress(id,JudgeProgress.State.DONE,15,now);
+        var rest=service.get(99,id,"many",5);
+        assertThat(rest.items()).hasSize(10).doesNotContainAnyElementsOf(first.items());
+        ready(21,5);
+        assertThat(service.get(99,id,"many",0).totalCount()).isEqualTo(14);
+        spaces.set(List.of());
+        var empty=service.get(99,id,"many",0);
+        assertThat(empty.totalCount()).isZero();
+        assertThat(empty.items()).isEmpty();
+        assertThat(empty.note()).isEqualTo("没有找到");
+    }
+    @Test void failedOrStaleJudgeReturnsPartialWithoutClaimingTotal() {
+        String id=createMatches(7);
+        for(var state:List.of(JudgeProgress.State.RUNNING,JudgeProgress.State.FAILED)) {
+            progress(id,state,7,now.minusSeconds(61));
+            var result=service.get(99,id,"many",0);
+            assertThat(result.items()).hasSize(7);
+            assertThat(result.totalCount()).isNull();
+            assertThat(result.done()).isTrue();
+            assertThat(result.note()).isEqualTo("绫页有一部分没看完，先给你看已经找到的");
+        }
+        assertThatThrownBy(()->service.get(99,id,"xyz",0)).isInstanceOf(com.li.lipicturecloud.exception.BusinessException.class);
+    }
+    @Test void hidesBatchReasonWhenAnUnmatchedInputHasBeenReplaced() {
+        String id=createMatches(2);
+        var ranked=store.sessions.get(id).rankedAssetIds();
+        store.saveJudge(id,new JudgeProgress(JudgeProgress.State.DONE,1,0,0,
+                List.of(new JudgeProgress.Match(ranked.getFirst(),"可能引用另一张图的文本")),now));
+        var other=assets.findByIds(List.of(ranked.getLast())).getFirst();
+        ready(other.pictureId(),5);
+        var results=service.get(99,id,"many",0);
+        assertThat(results.items()).hasSize(1);
+        assertThat(results.items().getFirst().reason()).isEmpty();
+    }
+
+    @Test void staleStartMarkerAloneDoesNotKeepJudgementRunningForever() {
+        String id=createMatches(1);
+        var s=store.sessions.get(id);
+        store.save(new RecallSearch(id,s.userId(),s.query(),now.minusSeconds(120),s.initialView(),
+                s.rankedAssetIds(),s.hitTerms(),s.segmentOf(),0));
+        store.tryStart(id,"judge");
+        var result=service.get(99,id,"many",0);
+        assertThat(result.done()).isTrue();
+        assertThat(result.note()).contains("一部分没看完");
+    }
+    @Test void resumesAfterOriginalTwelfthMatchEvenWhenFirstIsReplaced() {
+        String id=createMatches(26);
+        progress(id,JudgeProgress.State.DONE,26,now);
+        var first=service.get(99,id,"many",0);
+        var ranked=store.sessions.get(id).rankedAssetIds();
+        var firstAsset=assets.findByIds(List.of(ranked.getFirst())).getFirst();
+        ready(firstAsset.pictureId(),5);
+        var second=service.get(99,id,"many",first.nextCursor());
+        assertThat(second.items().getFirst().assetId()).isEqualTo(ranked.get(12));
+        assertThat(second.shownCount()).isEqualTo(23);
+        assertThat(second.nextCursor()).isEqualTo(24);
+        var last=service.get(99,id,"many",second.nextCursor());
+        assertThat(last.items()).extracting(RecallResultItem::assetId).containsExactlyElementsOf(ranked.subList(24,26));
+        assertThat(second.totalCount()).isEqualTo(25);
     }
 }

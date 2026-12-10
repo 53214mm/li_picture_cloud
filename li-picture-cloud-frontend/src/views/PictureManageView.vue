@@ -11,7 +11,7 @@
             :class="{ active: activeTab === tab.value }"
             @click="switchTab(tab.value)"
           >
-            {{ tab.label }} {{ tab.count !== null ? '(' + tab.count + ')' : '' }}
+            {{ tab.label }} {{ tab.count != null ? '(' + tab.count + ')' : '' }}
           </button>
         </div>
       </div>

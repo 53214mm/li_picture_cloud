@@ -586,3 +586,14 @@ for (const actionName of ['editSpace', 'updateSpace', 'deleteSpace']) {
     })
   }
 }
+
+test('AI 助手只展示可用的对话入口', async t => {
+  const fixture = await mount(t, myPath, {
+    listSpaceVOByPage: async () => ({ records: [privateSpace] }),
+    listMyTeamSpaces: async () => []
+  })
+  await flush()
+  assert.ok(descendants(fixture.root).some(node => node.props.placeholder === '输入消息…'))
+  const buttons = descendants(fixture.root).filter(node => node.tag === 'button').map(text).join(' ')
+  assert.doesNotMatch(buttons, /生成图片|查询结果|以图生图/)
+})

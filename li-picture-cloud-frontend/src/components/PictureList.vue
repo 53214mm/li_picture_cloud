@@ -259,6 +259,13 @@ function goDetail(id) {
 }
 .card-name { font-size: 1rem; font-weight: 600; margin-bottom: 0.25rem; }
 .recall-status { display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
+.recall-status .btn {
+  background: var(--white); color: var(--black); border: 1px solid var(--white);
+  padding: 0.125rem 0.75rem; font-size: 0.8125rem;
+}
+.recall-status .btn:hover { background: var(--black); color: var(--white); }
+.recall-status .btn:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
+.recall-status .btn:disabled { opacity: 0.6; }
 .card-meta { font-size: 0.75rem; opacity: 0.85; margin-bottom: 0.5rem; }
 .card-tags { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 .mini-tag {

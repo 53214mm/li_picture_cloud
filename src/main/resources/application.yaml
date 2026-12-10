@@ -14,7 +14,6 @@ spring:
       - org.springframework.ai.model.ollama.autoconfigure.OllamaEmbeddingAutoConfiguration
       - org.springframework.ai.model.ollama.autoconfigure.OllamaChatAutoConfiguration
       - org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration
-      - org.springframework.ai.mcp.client.common.autoconfigure.McpToolCallbackAutoConfiguration
   profiles:
     active: local
   servlet:
@@ -27,13 +26,6 @@ spring:
           # qwen3.8 是多模态模型，只能走多模态接口（multimodal-generation），纯文本接口会返回 400。
           model: qwen3.8-max
           multi-model: true
-    mcp:
-      client:
-        sse:
-          connections:
-            mxai-mcp-server:
-              url: https://mcp.mxai.cn
-              sse-endpoint: /sse
   # Redis 配置
   data:
     redis:
@@ -84,8 +76,16 @@ app:
     enabled: ${RECALL_ENABLED:false}
     chat-endpoint: ${RECALL_CHAT_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}
     embedding-endpoint: ${RECALL_EMBEDDING_ENDPOINT:https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings}
-    api-key: ${DASHSCOPE_API_KEY:}
+    api-key: ${DASHSCOPE_API_KEY:${spring.ai.dashscope.api-key:}}
     understand-model: ${RECALL_UNDERSTAND_MODEL:qwen3.8-flash}
+    intent-model: ${RECALL_INTENT_MODEL:qwen3.8-flash}
+    judge-model: ${RECALL_JUDGE_MODEL:qwen3.8-flash}
+    intent-timeout: ${RECALL_INTENT_TIMEOUT:8s}
+    judge-timeout: ${RECALL_JUDGE_TIMEOUT:25s}
+    judge-batch-size: 20
+    judge-parallel: 3
+    judge-max-rank: 200
+    many-page-size: 12
     pick-model: ${RECALL_PICK_MODEL:qwen3.8-flash}
     embedding-model: ${RECALL_EMBEDDING_MODEL:qwen3.7-text-embedding}
     dimensions: 1024
@@ -94,11 +94,6 @@ app:
     workers: ${RECALL_WORKERS:2}
     daily-understand-limit: ${RECALL_DAILY_UNDERSTAND_LIMIT:3000}
     daily-search-limit: ${RECALL_DAILY_SEARCH_LIMIT:200}
-  ai:
-    mcp:
-      # AI 助手可调用的 MCP 工具（逗号分隔，例如 generate_image,get_task_status）；留空则一个都不放行。
-      service: mxai-mcp-server
-      allowed-tools: ${MCP_ALLOWED_TOOLS:}
   cors:
     # 本地开发放行所有来源；生产 profile 必须通过 CORS_ALLOWED_ORIGINS 显式提供白名单。
     allowed-origin-patterns: ${CORS_ALLOWED_ORIGINS:*}

@@ -1,18 +1,16 @@
 package com.li.lipicturecloud.controller;
 
 
-import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.lang.TypeReference;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import com.li.lipicturecloud.annotation.AuthCheck;
 import com.li.lipicturecloud.common.BaseResponse;
 import com.li.lipicturecloud.common.DeleteRequest;
 import com.li.lipicturecloud.common.ResultUtils;
 import com.li.lipicturecloud.config.CosClientConfig;
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
 import com.li.lipicturecloud.manager.CosManager;
 import com.li.lipicturecloud.manager.auth.SpaceAuthorizationAccessService;
 import com.li.lipicturecloud.manager.auth.model.SpaceUserPermissionConstant;
@@ -40,7 +38,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.util.DigestUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -50,8 +47,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.LongAdder;
 
 
 @Slf4j
@@ -68,29 +63,11 @@ public class PictureController {
     @Resource
     private SpaceAuthorizationAccessService authorizationAccessService;
     @Resource
-    private StringRedisTemplate stringRedisTemplate;
+    private PictureListCache pictureListCache;
     @Resource
     private CosManager cosManager;
     @Resource
     private CosClientConfig cosClientConfig;
-    /**
-     * 本地缓存
-     */
-    private final Cache<String, String> LOCAL_CACHE =
-            Caffeine.newBuilder().initialCapacity(1024)
-                    .maximumSize(10000L)
-                    .expireAfterWrite(5L, TimeUnit.MINUTES)
-                    .build();
-
-    /** 缓存版本号（每次图片变更递增，旧版本 key 自然失效） */
-    private final LongAdder cacheVersion = new LongAdder();
-
-    /** 清除全部缓存（图片变更时调用，递增版本使 Redis 旧缓存失效） */
-    private void clearListCache() {
-        cacheVersion.increment();
-        LOCAL_CACHE.invalidateAll();
-    }
-
 
     /**
      * 上传图片（可重新上传）
@@ -103,7 +80,7 @@ public class PictureController {
             HttpServletRequest request) {
         User loginUser = userService.getLoginUserEntity(request);
         PictureVO pictureVO = pictureService.uploadPicture(multipartFile, pictureUploadRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(pictureVO);
     }
     /**
@@ -116,7 +93,7 @@ public class PictureController {
         User loginUser = userService.getLoginUserEntity(request);
         String fileUrl = pictureUploadRequest.getFileUrl();
         PictureVO pictureVO = pictureService.uploadPicture(fileUrl, pictureUploadRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(pictureVO);
     }
 
@@ -132,7 +109,7 @@ public class PictureController {
         User loginUser = userService.getLoginUserEntity(request);
         PictureVO pictureVO = pictureService.copyPictureToSpace(copyRequest.getPictureId(),
                 copyRequest.getSpaceId(), loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(pictureVO);
     }
 
@@ -146,7 +123,7 @@ public class PictureController {
         }
         User loginUser = userService.getLoginUserEntity(request);
         pictureService.deletePicture(deleteRequest.getId(), loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(true);
     }
 
@@ -175,7 +152,7 @@ public class PictureController {
         pictureService.fillReviewParams(picture, loginUser);
         boolean result = pictureService.updateById(picture);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(true);
     }
 
@@ -232,7 +209,6 @@ public class PictureController {
     @PostMapping("/list/page/vo")
     public BaseResponse<Page<PictureVO>> listPictureVOByPage(@RequestBody PictureQueryRequest pictureQueryRequest,
                                                              HttpServletRequest request) {
-        long current = pictureQueryRequest.getCurrent();
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
@@ -249,12 +225,13 @@ public class PictureController {
             authorizationAccessService.check(
                     SpaceUserPermissionConstant.PICTURE_VIEW, spaceId, null, null, request);
         }
-        // 查询数据库
-        Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
-                pictureService.getQueryWrapper(pictureQueryRequest));
+        return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
+    }
 
-        // 获取封装类
-        return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
+    private Page<PictureVO> loadPicturePage(PictureQueryRequest query, HttpServletRequest request) {
+        Page<Picture> page = pictureService.page(new Page<>(query.getCurrent(), query.getPageSize()),
+                pictureService.getQueryWrapper(query));
+        return pictureService.getPictureVOPage(page, request);
     }
 
     /**
@@ -263,7 +240,6 @@ public class PictureController {
     @PostMapping("/list/page/vo/cache")
     public BaseResponse<Page<PictureVO>> listPictureVOByPageWithCache(@RequestBody PictureQueryRequest pictureQueryRequest,
                                                              HttpServletRequest request) {
-        long current = pictureQueryRequest.getCurrent();
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
@@ -282,20 +258,21 @@ public class PictureController {
         }
 
         // 构造查询条件的 MD5 哈希作为缓存键（含版本号，版本递增时旧缓存自然失效）
-        long version = cacheVersion.sum();
+        String version = pictureListCache.version();
+        if (version == null) {
+            return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
+        }
         String queryCondition = JSONUtil.toJsonStr(pictureQueryRequest);
         String hashKey = DigestUtils.md5DigestAsHex(queryCondition.getBytes(StandardCharsets.UTF_8));
-        String cacheKey = String.format("listPictureVOByPage:v%d:%s", version, hashKey);
-        String redisKey = String.format("lipicturecloud:listPictureVOByPage:v%d:%s", version, hashKey);
+        // 新命名空间隔离升级前使用进程内版本号的旧页。
+        String cacheKey = "lipicturecloud:listPictureVOByPage:shared:v" + version + ":" + hashKey;
 
-        String cachedResult = LOCAL_CACHE.getIfPresent(cacheKey);
-        if (cachedResult == null) {
-            try {
-                cachedResult = stringRedisTemplate.opsForValue().get(redisKey);
-                if (cachedResult != null) LOCAL_CACHE.put(cacheKey, cachedResult);
-            } catch (Exception e) {
-                log.warn("Redis 查询失败，降级查询数据库: {}", e.getMessage());
-            }
+        String cachedResult;
+        try {
+            cachedResult = pictureListCache.read(cacheKey);
+        } catch (RuntimeException e) {
+            log.warn("Redis 查询失败，降级查询数据库: {}", e.getMessage());
+            return ResultUtils.success(loadPicturePage(pictureQueryRequest, request));
         }
         if (cachedResult != null) {
             // 缓存保存图片元数据；异步 worker 可在两次读取之间改变整理状态。
@@ -305,20 +282,10 @@ public class PictureController {
         }
 
         // 3. 查询数据库
-        Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
-                pictureService.getQueryWrapper(pictureQueryRequest));
-        Page<PictureVO> pictureVOPage = pictureService.getPictureVOPage(picturePage, request);
+        Page<PictureVO> pictureVOPage = loadPicturePage(pictureQueryRequest, request);
 
         // 尝试写入两级缓存（Redis 写入失败不影响响应）
-        try {
-            String jsonResult = JSONUtil.toJsonStr(pictureVOPage);
-            int cacheExpireTime = 300 + RandomUtil.randomInt(0, 300);
-            stringRedisTemplate.opsForValue().set(redisKey, jsonResult, cacheExpireTime, TimeUnit.SECONDS);
-            LOCAL_CACHE.put(cacheKey, jsonResult);
-        } catch (Exception e) {
-            log.warn("Redis 写入失败，仅缓存到本地: {}", e.getMessage());
-            LOCAL_CACHE.put(cacheKey, JSONUtil.toJsonStr(pictureVOPage));
-        }
+        pictureListCache.write(cacheKey, JSONUtil.toJsonStr(pictureVOPage));
 
         return ResultUtils.success(pictureVOPage);
     }
@@ -333,7 +300,7 @@ public class PictureController {
         }
         User loginUser = userService.getLoginUserEntity(request);
         pictureService.editPicture(pictureEditRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(true);
     }
 
@@ -354,7 +321,7 @@ public class PictureController {
         ThrowUtils.throwIf(pictureReviewRequest == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUserEntity(request);
         pictureService.doPictureReview(pictureReviewRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(true);
     }
 
@@ -367,7 +334,7 @@ public class PictureController {
         ThrowUtils.throwIf(pictureUploadByBatchRequest == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUserEntity(request);
         int uploadCount = pictureService.uploadPictureByBatch(pictureUploadByBatchRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(uploadCount);
     }
 
@@ -431,7 +398,7 @@ public class PictureController {
         ThrowUtils.throwIf(pictureEditByBatchRequest == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUserEntity(request);
         pictureService.editPictureByBatch(pictureEditByBatchRequest, loginUser);
-        clearListCache();
+        pictureListCache.invalidate();
         return ResultUtils.success(true);
     }
 

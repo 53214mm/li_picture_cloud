@@ -1,5 +1,6 @@
 package com.li.lipicturecloud.AI.service;
 
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
 import com.li.lipicturecloud.model.dto.picture.PictureUploadRequest;
 import com.li.lipicturecloud.model.entity.Space;
 import com.li.lipicturecloud.model.entity.User;
@@ -11,7 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * Saves AI-generated images only to a space owned by the current user.
+ * 把用户在 AI 助手里给出的外部图片保存到他自己的私有空间。
  */
 @Slf4j
 @Service
@@ -20,6 +21,7 @@ public class AiPictureSaveService {
 
     private final SpaceService spaceService;
     private final PictureService pictureService;
+    private final PictureListCache pictureListCache;
 
     public String save(String imageUrl, String name, User user) {
         if (user == null) {
@@ -39,6 +41,7 @@ public class AiPictureSaveService {
             uploadRequest.setPicName(name);
             uploadRequest.setSpaceId(privateSpace.getId());
             PictureVO picture = pictureService.uploadPicture(imageUrl, uploadRequest, user);
+            pictureListCache.invalidate();
             return String.format("已保存到空间「%s」，图片 ID: %s", privateSpace.getSpaceName(), picture.getId());
         } catch (Exception e) {
             log.error("保存 AI 图片到用户私有空间失败", e);

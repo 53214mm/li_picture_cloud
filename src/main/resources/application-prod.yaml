@@ -30,9 +30,6 @@ server:
         http-only: true
         same-site: lax
 
-mxai:
-  api-key: ${MXAI_API_KEY}
-
 mybatis-plus:
   configuration:
     log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
