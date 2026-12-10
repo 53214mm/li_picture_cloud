@@ -43,6 +43,10 @@ class CompanionSingleTableRoutingIntegrationTest {
                 assertLegacyCrud(connection, "space", 8202L);
                 assertLegacyCrud(connection, "space_user", 8203L);
                 assertCompanionCrud(connection);
+                assertThat(update(connection,"INSERT INTO document (id,spaceId,userId,name,fileSize,pageCount,cosKey) VALUES (?,?,?,?,?,?,?)",
+                        8600L,5L,99L,"a.pdf",20L,1,"private")).isOne();
+                assertThat(value(connection,"SELECT name FROM document WHERE id=?",8600L)).isEqualTo("a.pdf");
+
             }
         } finally {
             if (routed instanceof AutoCloseable closeable) {

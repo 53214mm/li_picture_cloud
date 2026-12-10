@@ -34,4 +34,21 @@ CREATE INDEX idx_document_space_time ON document (spaceId, createTime);
         </addColumn>
         <addUniqueConstraint tableName="asset" columnNames="documentId" constraintName="uk_asset_document"/>
     </changeSet>
+    <!-- MySQL DDL 单独提交。首次更新在两条 DDL 间中断时，单独补齐索引或唯一约束。 -->
+    <changeSet id="20261211-03" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <sqlCheck expectedResult="0">SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='document' AND index_name='idx_document_space_time'</sqlCheck>
+        </preConditions>
+        <createIndex tableName="document" indexName="idx_document_space_time">
+            <column name="spaceId"/><column name="createTime"/>
+        </createIndex>
+    </changeSet>
+    <changeSet id="20261211-04" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <sqlCheck expectedResult="0">SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='asset' AND index_name='uk_asset_document' AND non_unique=0</sqlCheck>
+        </preConditions>
+        <addUniqueConstraint tableName="asset" columnNames="documentId" constraintName="uk_asset_document"/>
+    </changeSet>
 </databaseChangeLog>

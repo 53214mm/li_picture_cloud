@@ -5,6 +5,8 @@ import com.li.lipicturecloud.config.CosClientConfig;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.model.COSObject;
 import com.qcloud.cos.model.GetObjectRequest;
+import com.qcloud.cos.model.ObjectMetadata;
+import com.qcloud.cos.model.CannedAccessControlList;
 import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.PutObjectResult;
 
@@ -94,7 +96,17 @@ public class CosManager {
         return cosClient.putObject(putObjectRequest);
     }
 
+    /** 私有对象：不继承桶的公共读，只能带签名访问（需求022 D-08）。 */
+    public PutObjectResult putPrivateObject(String key, File file, String contentType) {
+        ObjectMetadata meta = new ObjectMetadata();
+        meta.setContentType(contentType);
+        PutObjectRequest request = new PutObjectRequest(cosClientConfig.getBucket(), key, file);
+        request.setMetadata(meta);
+        request.setCannedAcl(CannedAccessControlList.Private);
+        return cosClient.putObject(request);
+    }
 
-
-
+    public void deleteObject(String key) {
+        cosClient.deleteObject(cosClientConfig.getBucket(), key);
+    }
 }

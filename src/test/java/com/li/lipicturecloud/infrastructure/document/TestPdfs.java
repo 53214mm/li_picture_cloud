@@ -12,11 +12,11 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.Map;
 
-final class TestPdfs {
+public final class TestPdfs {
     static final PDFont FONT = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
 
     /** pages 页文字 PDF；clues 的 key 为页码（从 1 开始），value 写进该页正文。每页正文都超过 50 个字母。 */
-    static Path text(Path dir, String name, int pages, Map<Integer, String> clues) throws IOException {
+    public static Path text(Path dir, String name, int pages, Map<Integer, String> clues) throws IOException {
         try (PDDocument doc = new PDDocument()) {
             for (int p = 1; p <= pages; p++) {
                 PDPage page = new PDPage(PDRectangle.A4);
@@ -36,7 +36,7 @@ final class TestPdfs {
     }
 
     /** 只有一张整页图片、没有文字层的页（模拟扫描件）。widthPt/heightPt 控制页面大小。 */
-    static Path scanned(Path dir, String name, float widthPt, float heightPt, int imagePx) throws IOException {
+    public static Path scanned(Path dir, String name, float widthPt, float heightPt, int imagePx) throws IOException {
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(new PDRectangle(widthPt, heightPt));
             doc.addPage(page);
@@ -53,7 +53,7 @@ final class TestPdfs {
         }
     }
 
-    static Path encrypted(Path dir, String userPassword) throws IOException {
+    public static Path encrypted(Path dir, String userPassword) throws IOException {
         Path file = dir.resolve("encrypted.pdf");
         try (PDDocument doc = new PDDocument()) {
             doc.addPage(new PDPage());
@@ -65,7 +65,7 @@ final class TestPdfs {
         return file;
     }
 
-    static Path bytes(Path dir, String name, byte[] content) throws IOException {
+    public static Path bytes(Path dir, String name, byte[] content) throws IOException {
         return Files.write(dir.resolve(name), content);
     }
 }

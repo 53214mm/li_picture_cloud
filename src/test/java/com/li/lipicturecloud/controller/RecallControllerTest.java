@@ -22,7 +22,7 @@ class RecallControllerTest {
     final RecallSearchService service=mock(RecallSearchService.class);
     @SuppressWarnings("unchecked")
     final ObjectProvider<RecallSearchService> provider=mock(ObjectProvider.class);
-    final RecallController controller=new RecallController(config,mock(RecallAssets.class),users,mock(SpaceAuthorizationAccessService.class),provider);
+    final RecallController controller=new RecallController(config,mock(RecallAssets.class),users,mock(SpaceAuthorizationAccessService.class),provider,mock(com.li.lipicturecloud.application.document.DocumentService.class));
     void enable() {
         when(config.enabled()).thenReturn(true);
         var user=new UserVO(); user.setId(7L);
@@ -52,6 +52,6 @@ class RecallControllerTest {
         assertThatThrownBy(()->controller.retry(1,req)).hasMessage("找图功能暂未开启");
         assertThatThrownBy(()->controller.create(new RecallController.SearchRequest("图"),req)).hasMessage("找图功能暂未开启");
         assertThatThrownBy(()->controller.get("s","one",0,req)).hasMessage("找图功能暂未开启");
-        verifyNoInteractions(users,provider);
+        verifyNoInteractions(users,provider,mock(com.li.lipicturecloud.application.document.DocumentService.class));
     }
 }

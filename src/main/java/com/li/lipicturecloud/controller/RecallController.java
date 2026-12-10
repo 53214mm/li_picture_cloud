@@ -48,6 +48,15 @@ public class RecallController {
         return ResultUtils.success(searches.getObject().get(users.getLoginUser(request).getId(),id,view,cursor));
     }
 
+    private final com.li.lipicturecloud.application.document.DocumentService documents;
+
+    @PostMapping("/documents/{documentId}/retry")
+    public BaseResponse<Boolean> retryDocument(@PathVariable long documentId, HttpServletRequest request) {
+        requireEnabled();
+        documents.retry(documentId, users.getLoginUser(request).getId());
+        return ResultUtils.success(true);
+    }
+
     private void requireEnabled() {
         ThrowUtils.throwIf(!properties.enabled(),ErrorCode.OPERATION_ERROR,"找图功能暂未开启");
     }

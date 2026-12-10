@@ -16,4 +16,13 @@ public interface RecallAssets {
     Map<Long, String> statusByPictureIds(Collection<Long> pictureIds);
     /** 失败后手动重试。只有 FAILED 能重试，其他状态返回 false。 */
     boolean retry(long pictureId);
+
+    /** 在文档入库的事务里调用。 */
+    void documentStored(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
+    /** 在文档删除的事务里调用。 */
+    void documentRemoved(long documentId);
+    /** PROCESSING / READY / FAILED，规则同 statusByPictureIds。 */
+    Map<Long, String> statusByDocumentIds(Collection<Long> documentIds);
+    /** 只有 FAILED 能重试。 */
+    boolean retryDocument(long documentId);
 }

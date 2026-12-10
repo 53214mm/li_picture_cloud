@@ -33,8 +33,12 @@ public class DefaultRecallAssets implements RecallAssets {
     @Override public void spaceRemoved(long id) { assets.markDeletingBySpace(id); AfterCommit.run(worker::nudge); }
 
     @Override public Map<Long,String> statusByPictureIds(Collection<Long> ids) {
+        return labels(assets.statusByPictureIds(ids));
+    }
+
+    private Map<Long,String> labels(Map<Long,com.li.lipicturecloud.domain.recall.AssetStatus> statuses) {
         Map<Long,String> result=new HashMap<>();
-        assets.statusByPictureIds(ids).forEach((id,status) -> {
+        statuses.forEach((id,status) -> {
             switch(status) {
                 case PROCESSING, PENDING -> result.put(id,"PROCESSING");
                 case READY, FAILED -> result.put(id,status.name());
@@ -45,6 +49,23 @@ public class DefaultRecallAssets implements RecallAssets {
     }
     @Override public boolean retry(long id) {
         boolean reset=assets.findByPictureId(id).map(a -> assets.resetFailed(a.id(),clock.instant())).orElse(false);
+        if (reset) AfterCommit.run(worker::nudge);
+        return reset;
+    }
+
+    @Override public void documentStored(long id, long spaceId, long owner, String fileName, Instant capturedAt) {
+        assets.createDocumentPending(id, spaceId, owner, fileName, capturedAt);
+        AfterCommit.run(worker::nudge);
+    }
+    @Override public void documentRemoved(long id) {
+        assets.markDeletingByDocument(id);
+        AfterCommit.run(worker::nudge);
+    }
+    @Override public Map<Long,String> statusByDocumentIds(Collection<Long> ids) {
+        return labels(assets.statusByDocumentIds(ids));
+    }
+    @Override public boolean retryDocument(long id) {
+        boolean reset = assets.findByDocumentId(id).map(a -> assets.resetFailed(a.id(),clock.instant())).orElse(false);
         if (reset) AfterCommit.run(worker::nudge);
         return reset;
     }
