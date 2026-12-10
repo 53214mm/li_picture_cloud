@@ -12,7 +12,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static com.li.lipicturecloud.domain.recall.AssetStatus.*;
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.*;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -42,7 +42,7 @@ class MybatisAssetRepositoryIntegrationTest {
 
     @Test void onlyOneWorkerCanClaimDueWork() {
         long id = pending(9);
-        assertThat(assets.findDue(NOW, 1)).contains(id);
+        assertThat(assets.findDue(NOW, 1, AssetKind.IMAGE)).contains(id);
         assertThat(assets.claim(id, "t1", NOW, NOW.plusSeconds(5))).isTrue();
         assertThat(assets.findById(id).orElseThrow().attempts()).isOne();
         assertThat(assets.claim(id, "t1", NOW, NOW.plusSeconds(5))).isFalse();
@@ -173,5 +173,75 @@ class MybatisAssetRepositoryIntegrationTest {
         assets.replaceSegmentIfClaimed(id, "t1", content, "m", "v").orElseThrow();
         assertThat(assets.findSegment(id, 1).orElseThrow().understanding().keywords())
                 .hasSize(12).containsOnly("山云");
+    }
+
+    static final Understanding P1 = new Understanding("第一页正文", "", "", "", List.of());
+    static final Understanding P4 = new Understanding("紫藤折纸调度法", "", "", "", List.of());
+
+    long pdf(long documentId) {
+        return assets.createDocumentPending(documentId, 5, 99, "开题报告.pdf", NOW.minusSeconds(60));
+    }
+
+    @Test void documentAssetIsPendingPdfAndOnePerDocument() {
+        long id = pdf(7);
+        Asset a = assets.findById(id).orElseThrow();
+        assertThat(a.kind()).isEqualTo(AssetKind.PDF);
+        assertThat(a.origin()).isEqualTo(AssetOrigin.CLOUD);
+        assertThat(a.documentId()).isEqualTo(7L);
+        assertThat(a.pictureId()).isNull();
+        assertThat(a.fileName()).isEqualTo("开题报告.pdf");
+        assertThat(a.status()).isEqualTo(PENDING);
+        assertThat(assets.findByDocumentId(7)).map(Asset::id).contains(id);
+        assertThatThrownBy(() -> pdf(7)).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+    }
+
+    @Test void replaceSegmentsWritesEveryPageInOrderAndReplacesOldOnes() {
+        long id = pdf(7);
+        assets.claim(id, "t1", NOW, NOW.plusSeconds(300));
+        var first = assets.replaceSegmentsIfClaimed(id, "t1", List.of(
+                new AssetRepository.SegmentDraft(1, P1, "pdfbox", "pdf-text-v1"),
+                new AssetRepository.SegmentDraft(4, P4, "flash", "full-v2"))).orElseThrow();
+        assertThat(first.segmentIds()).hasSize(2);
+        assertThat(first.replacedSegmentIds()).isEmpty();
+        assertThat(assets.findSegment(id, 4).orElseThrow().understanding().text()).isEqualTo("紫藤折纸调度法");
+        var second = assets.replaceSegmentsIfClaimed(id, "t1", List.of(
+                new AssetRepository.SegmentDraft(2, P1, "pdfbox", "pdf-text-v1"))).orElseThrow();
+        assertThat(second.replacedSegmentIds()).containsExactlyInAnyOrderElementsOf(first.segmentIds());
+        assertThat(assets.findSegment(id, 4)).isEmpty();
+        assertThat(assets.replaceSegmentsIfClaimed(id, "wrong", List.of(
+                new AssetRepository.SegmentDraft(3, P1, "pdfbox", "pdf-text-v1")))).isEmpty();
+    }
+
+    @Test void findSegmentsByIdsReturnsAnyPageKeyedBySegmentId() {
+        long id = pdf(7);
+        assets.claim(id, "t1", NOW, NOW.plusSeconds(300));
+        var w = assets.replaceSegmentsIfClaimed(id, "t1", List.of(
+                new AssetRepository.SegmentDraft(1, P1, "pdfbox", "v"),
+                new AssetRepository.SegmentDraft(4, P4, "pdfbox", "v"))).orElseThrow();
+        var found = assets.findSegmentsByIds(w.segmentIds());
+        assertThat(found.get(w.segmentIds().get(1)).pageNo()).isEqualTo(4);
+        assertThat(assets.findSegmentsByIds(List.of())).isEmpty();
+    }
+
+    @Test void extendLeaseOnlyWorksForCurrentClaim() {
+        long id = pdf(7);
+        assets.claim(id, "t1", NOW, NOW.plusSeconds(5));
+        assertThat(assets.extendLease(id, "t1", NOW.plusSeconds(600))).isTrue();
+        assertThat(assets.releaseExpiredLeases(NOW.plusSeconds(60))).isZero();
+        assertThat(assets.extendLease(id, "other", NOW.plusSeconds(600))).isFalse();
+        assets.markDeletingByDocument(7);
+        assertThat(assets.extendLease(id, "t1", NOW.plusSeconds(600))).isFalse();
+        assertThat(assets.findById(id).orElseThrow().status()).isEqualTo(DELETING);
+    }
+
+    @Test void dueWorkIsFilteredByKind() {
+        long image = pending(9), doc = pdf(7);
+        assertThat(assets.findDue(NOW, 10, AssetKind.IMAGE)).contains(image).doesNotContain(doc);
+        assertThat(assets.findDue(NOW, 10, AssetKind.PDF)).containsExactly(doc);
+    }
+
+    @Test void documentStatusIsReportedPerDocument() {
+        long id = pdf(7);
+        assertThat(assets.statusByDocumentIds(List.of(7L, 8L))).containsExactly(entry(7L, PENDING));
     }
 }

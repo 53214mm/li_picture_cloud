@@ -1,5 +1,6 @@
 package com.li.lipicturecloud.application.recall;
 
+import com.li.lipicturecloud.domain.recall.AssetKind;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.SmartLifecycle;
@@ -62,7 +63,7 @@ public class RecallWorker implements SmartLifecycle {
             }
             int free=workers-running.get();
             if (free <= 0) return;
-            for (long id : assets.findDue(now,free)) {
+            for (long id : assets.findDue(now,free,AssetKind.IMAGE)) {
                 String token=UUID.randomUUID().toString();
                 if (!assets.claim(id,token,now,now.plusSeconds(300))) continue;
                 running.incrementAndGet();

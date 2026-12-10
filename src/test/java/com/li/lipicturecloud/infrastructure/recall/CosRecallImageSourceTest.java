@@ -23,7 +23,7 @@ class CosRecallImageSourceTest {
     private final CosManager cos = mock(CosManager.class);
     private final CosRecallImageSource source = new CosRecallImageSource(pictures,cos,URI.create("https://cos.test"));
     private final Asset asset = new Asset(1,AssetKind.IMAGE,AssetOrigin.CLOUD,3,5L,2L,null,null,null,
-            Instant.EPOCH,16,9,AssetStatus.PROCESSING,null,1,Instant.EPOCH,null,"t1");
+            Instant.EPOCH,16,9,AssetStatus.PROCESSING,null,1,Instant.EPOCH,null,"t1",null);
     private final String rule = "imageMogr2/auto-orient/thumbnail/1600x1600>/format/jpg/quality/88";
 
     private Picture picture() {

@@ -46,7 +46,6 @@ public interface AssetRepository {
     /** 给检索兜底：返回"段存在、所属素材 READY"的那些段 id。 */
     Set<Long> existingReadySegments(Collection<Long> segmentIds);
 
-    List<Long> findDue(Instant now, int limit);
     List<Long> findDeleting(int limit);
     Optional<AssetSegment> findSegment(long assetId, int pageNo);
     Map<Long, AssetSegment> findFirstSegments(Collection<Long> assetIds);
@@ -54,4 +53,20 @@ public interface AssetRepository {
 
     /** worker 发现源图消失时，只有当前领取者可以请求删除。 */
     boolean markDeletingIfClaimed(long id, String token);
+
+    /** 新建 PDF 素材（PENDING）。同一份文档重复调用会抛 DuplicateKeyException。 */
+    long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
+    Optional<Asset> findByDocumentId(long documentId);
+    Map<Long, AssetStatus> statusByDocumentIds(Collection<Long> documentIds);
+    void markDeletingByDocument(long documentId);                       // 清空 token
+    /** 只领取指定类型的到期素材。取代原来的 findDue(now, limit)。 */
+    List<Long> findDue(Instant now, int limit, AssetKind kind);
+    /** PROCESSING 且 token 一致时把租约延到 until，返回是否成功。 */
+    boolean extendLease(long id, String token, Instant until);
+    record SegmentDraft(int pageNo, Understanding understanding, String model, String promptVersion) { }
+    record SegmentsWrite(List<Long> segmentIds, List<Long> replacedSegmentIds) { }   // segmentIds 与 drafts 同序
+    /** 事务内锁住素材行并确认令牌，删除全部旧段，按 drafts 插入新段。令牌不对返回 empty，什么都不改。 */
+    Optional<SegmentsWrite> replaceSegmentsIfClaimed(long assetId, String token, List<SegmentDraft> drafts);
+    /** 按段 id 取段（任何页），key 为段 id；不存在的 id 不在结果里。 */
+    Map<Long, AssetSegment> findSegmentsByIds(Collection<Long> segmentIds);
 }

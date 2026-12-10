@@ -1,5 +1,6 @@
 package com.li.lipicturecloud.application.recall;
 
+import com.li.lipicturecloud.domain.recall.AssetKind;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
 import org.junit.jupiter.api.Test;
 import java.time.Clock;
@@ -20,7 +21,7 @@ class RecallWorkerTest {
     final RecallWorker worker = new RecallWorker(assets,service,index,Clock.systemUTC(),2,scheduler,pool);
 
     @Test void onlySuccessfulClaimsConsumeSlotsAndKeepTheirToken() {
-        when(assets.findDue(any(),eq(2))).thenReturn(List.of(1L,2L));
+        when(assets.findDue(any(),eq(2),eq(AssetKind.IMAGE))).thenReturn(List.of(1L,2L));
         when(assets.claim(eq(1L),anyString(),any(),any())).thenReturn(true);
         List<Runnable> queued = new ArrayList<>();
         doAnswer(call -> queued.add(call.getArgument(0))).when(pool).execute(any());
@@ -29,17 +30,17 @@ class RecallWorkerTest {
         var token = org.mockito.ArgumentCaptor.forClass(String.class);
         var order = inOrder(assets);
         order.verify(assets).releaseExpiredLeases(any());
-        order.verify(assets).findDue(any(),eq(2));
+        order.verify(assets).findDue(any(),eq(2),eq(AssetKind.IMAGE));
         order.verify(assets).claim(eq(1L),token.capture(),any(),any());
         queued.getFirst().run();
         verify(service).process(1,token.getValue());
     }
 
     @Test void occupiedSlotsPreventMoreClaims() {
-        when(assets.findDue(any(),eq(2))).thenReturn(List.of(1L,2L));
+        when(assets.findDue(any(),eq(2),eq(AssetKind.IMAGE))).thenReturn(List.of(1L,2L));
         when(assets.claim(anyLong(),anyString(),any(),any())).thenReturn(true);
         worker.tick(); worker.tick();
-        verify(assets,times(1)).findDue(any(),anyInt());
+        verify(assets,times(1)).findDue(any(),anyInt(),any());
     }
 
     @Test void failedIndexDeletePreservesMysqlForNextTick() {

@@ -17,6 +17,7 @@ public class AssetEntity {
     private Long ownerUserId;
     private Long spaceId;
     private Long pictureId;
+    private Long documentId;
     private Long sourceId;
     private String contentHash;
     private String fileName;
