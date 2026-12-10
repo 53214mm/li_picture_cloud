@@ -31,6 +31,7 @@ public interface AssetRepository {
 
     boolean markReady(long id, String token);                                   // PROCESSING + token → READY，清空 token
     boolean markRetry(long id, String token, String failCode, Instant nextAttemptAt); // → PENDING，清空 token
+    boolean deferForQuota(long id, String token, Instant nextAttemptAt);
     boolean markFailed(long id, String token, String failCode);                 // → FAILED，清空 token
 
     boolean resetFailed(long id, Instant now);          // FAILED → PENDING，attempts=0，清空 token

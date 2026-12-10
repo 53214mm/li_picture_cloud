@@ -18,7 +18,8 @@ class RecallWorkerTest {
     final RecallIndex index = mock(RecallIndex.class);
     final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     final ExecutorService pool = mock(ExecutorService.class);
-    final RecallWorker worker = new RecallWorker(assets,service,index,Clock.systemUTC(),2,scheduler,pool);
+    final DocumentUnderstandingService documents = mock(DocumentUnderstandingService.class);
+    final RecallWorker worker = new RecallWorker(assets,service,documents,index,Clock.systemUTC(),2,scheduler,pool);
 
     @Test void onlySuccessfulClaimsConsumeSlotsAndKeepTheirToken() {
         when(assets.findDue(any(),eq(2),eq(AssetKind.IMAGE))).thenReturn(List.of(1L,2L));
@@ -40,7 +41,7 @@ class RecallWorkerTest {
         when(assets.findDue(any(),eq(2),eq(AssetKind.IMAGE))).thenReturn(List.of(1L,2L));
         when(assets.claim(anyLong(),anyString(),any(),any())).thenReturn(true);
         worker.tick(); worker.tick();
-        verify(assets,times(1)).findDue(any(),anyInt(),any());
+        verify(assets,times(1)).findDue(any(),anyInt(),eq(AssetKind.IMAGE));
     }
 
     @Test void failedIndexDeletePreservesMysqlForNextTick() {
@@ -62,5 +63,20 @@ class RecallWorkerTest {
         when(assets.deleteIfDeleting(eq(1L),any(Runnable.class))).thenReturn(false);
         worker.tick();
         verify(index,never()).removeByAsset(1L);
+    }
+
+    @Test void atMostOnePdfRunsAndItDoesNotBlockImages() {
+        when(assets.findDue(any(),anyInt(),eq(AssetKind.PDF))).thenReturn(List.of(10L,11L));
+        when(assets.findDue(any(),anyInt(),eq(AssetKind.IMAGE))).thenReturn(List.of(20L));
+        when(assets.claim(anyLong(),anyString(),any(),any())).thenReturn(true);
+        List<Runnable> queued = new ArrayList<>();
+        doAnswer(c -> queued.add(c.getArgument(0))).when(pool).execute(any());
+        worker.tick();
+        worker.tick();
+        assertThat(queued).hasSize(2);
+        verify(assets,never()).claim(eq(11L),anyString(),any(),any());
+        queued.forEach(Runnable::run);
+        verify(documents).process(eq(10L),anyString());
+        verify(service).process(eq(20L),anyString());
     }
 }

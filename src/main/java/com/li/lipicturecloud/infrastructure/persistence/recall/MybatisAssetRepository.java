@@ -188,6 +188,12 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    public boolean deferForQuota(long id, String token, Instant nextAttemptAt) {
+        return assets.update(null, claimed(id, token, "PENDING").set("failCode", "QUOTA")
+                .set("nextAttemptAt", Date.from(nextAttemptAt)).setSql("attempts = attempts - 1")) == 1;
+    }
+
+    @Override
     public boolean markFailed(long id, String token, String failCode) {
         return assets.update(null, claimed(id, token, "FAILED").set("failCode", failCode)) == 1;
     }

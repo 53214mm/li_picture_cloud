@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class RecallWorker implements SmartLifecycle {
     private final AssetRepository assets;
     private final AssetUnderstandingService service;
+    private final DocumentUnderstandingService documents;
+    private final AtomicBoolean pdfRunning = new AtomicBoolean();
     private final RecallIndex index;
     private final Clock clock;
     private final int workers;
@@ -23,15 +25,15 @@ public class RecallWorker implements SmartLifecycle {
     private final AtomicBoolean nudged = new AtomicBoolean();
     private volatile boolean active;
 
-    public RecallWorker(AssetRepository assets, AssetUnderstandingService service, RecallIndex index, Clock clock,int workers) {
-        this(assets,service,index,clock,workers,Executors.newSingleThreadScheduledExecutor(
+    public RecallWorker(AssetRepository assets, AssetUnderstandingService service, DocumentUnderstandingService documents, RecallIndex index, Clock clock,int workers) {
+        this(assets,service,documents,index,clock,workers,Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().name("recall-scheduler").factory()),Executors.newFixedThreadPool(workers,
                 Thread.ofPlatform().name("recall-worker-",1).factory()));
     }
 
-    RecallWorker(AssetRepository assets, AssetUnderstandingService service, RecallIndex index, Clock clock,int workers,
+    RecallWorker(AssetRepository assets, AssetUnderstandingService service, DocumentUnderstandingService documents, RecallIndex index, Clock clock,int workers,
                  ScheduledExecutorService scheduler,ExecutorService pool) {
-        this.assets=assets; this.service=service; this.index=index; this.clock=clock;
+        this.documents=documents; this.assets=assets; this.service=service; this.index=index; this.clock=clock;
         this.workers=workers; this.scheduler=scheduler; this.pool=pool;
     }
 
@@ -63,24 +65,42 @@ public class RecallWorker implements SmartLifecycle {
             }
             int free=workers-running.get();
             if (free <= 0) return;
-            for (long id : assets.findDue(now,free,AssetKind.IMAGE)) {
-                String token=UUID.randomUUID().toString();
-                if (!assets.claim(id,token,now,now.plusSeconds(300))) continue;
-                running.incrementAndGet();
-                try {
-                    pool.execute(() -> {
-                        try { service.process(id,token); }
-                        catch (RuntimeException e) { log.warn("recall_process_failed assetId={} error={}",id,e.getClass().getSimpleName()); }
-                        finally { running.decrementAndGet(); }
-                    });
-                } catch (RejectedExecutionException stopped) {
-                    running.decrementAndGet();
-                    assets.markRetry(id,token,"STOPPED",now);
+            if (!pdfRunning.get()) {
+                for (long id : assets.findDue(now,1,AssetKind.PDF)) {
+                    if (dispatch(id, now, true)) { free--; break; }
                 }
             }
+            if (free > 0) for (long id : assets.findDue(now,free,AssetKind.IMAGE)) dispatch(id,now,false);
         } catch (RuntimeException e) {
             log.warn("recall_tick_failed error={}",e.getClass().getSimpleName());
         }
+    }
+
+    private boolean dispatch(long id, java.time.Instant now, boolean pdf) {
+        String token = UUID.randomUUID().toString();
+        if (!assets.claim(id,token,now,now.plusSeconds(300))) return false;
+        running.incrementAndGet();
+        if (pdf) pdfRunning.set(true);
+        try {
+            pool.execute(() -> {
+                try {
+                    if (pdf) documents.process(id,token);
+                    else service.process(id,token);
+                } catch (RuntimeException e) {
+                    log.warn("recall_process_failed assetId={} error={}",id,e.getClass().getSimpleName());
+                } finally { releaseSlot(pdf); }
+            });
+            return true;
+        } catch (RejectedExecutionException stopped) {
+            releaseSlot(pdf);
+            assets.markRetry(id,token,"STOPPED",now);
+            return false;
+        }
+    }
+
+    private void releaseSlot(boolean pdf) {
+        running.decrementAndGet();
+        if (pdf) pdfRunning.set(false);
     }
 
     @Override public synchronized void stop() {
