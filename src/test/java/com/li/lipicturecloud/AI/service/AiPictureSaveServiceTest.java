@@ -1,5 +1,6 @@
 package com.li.lipicturecloud.AI.service;
 
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
 import com.li.lipicturecloud.model.dto.picture.PictureUploadRequest;
 import com.li.lipicturecloud.model.entity.Space;
 import com.li.lipicturecloud.model.entity.User;
@@ -23,13 +24,15 @@ class AiPictureSaveServiceTest {
 
     private SpaceService spaceService;
     private PictureService pictureService;
+    private PictureListCache listCache;
     private AiPictureSaveService service;
 
     @BeforeEach
     void setUp() {
         spaceService = mock(SpaceService.class);
         pictureService = mock(PictureService.class);
-        service = new AiPictureSaveService(spaceService, pictureService);
+        listCache = mock(PictureListCache.class);
+        service = new AiPictureSaveService(spaceService, pictureService, listCache);
     }
 
     @Test
@@ -37,7 +40,7 @@ class AiPictureSaveServiceTest {
         String result = service.save("https://cdn.example.com/image.png", "AI 图片", null);
 
         assertEquals("无法获取用户信息，请登录后再试。", result);
-        verifyNoInteractions(spaceService, pictureService);
+        verifyNoInteractions(spaceService, pictureService, listCache);
     }
 
     @Test
@@ -45,7 +48,7 @@ class AiPictureSaveServiceTest {
         String result = service.save("ftp://cdn.example.com/image.png", "AI 图片", user(42L));
 
         assertEquals("无效的图片地址", result);
-        verifyNoInteractions(spaceService, pictureService);
+        verifyNoInteractions(spaceService, pictureService, listCache);
     }
 
     @Test
@@ -58,6 +61,7 @@ class AiPictureSaveServiceTest {
         assertEquals("未保存：请先创建个人空间。", result);
         verify(spaceService).getOwnedPrivateSpace(42L);
         verify(pictureService, never()).uploadPicture(any(), any(), any());
+        verifyNoInteractions(listCache);
     }
 
     @Test
@@ -80,6 +84,7 @@ class AiPictureSaveServiceTest {
         assertEquals(8L, request.getSpaceId());
         assertEquals("https://cdn.example.com/image.png", request.getFileUrl());
         assertEquals("AI 图片", request.getPicName());
+        verify(listCache).invalidate();
         assertEquals("已保存到空间「我的私有空间」，图片 ID: 99", result);
     }
 
@@ -95,6 +100,7 @@ class AiPictureSaveServiceTest {
         String result = service.save("https://cdn.example.com/image.png", "AI 图片", user);
 
         assertEquals("保存失败，请稍后重试。", result);
+        verifyNoInteractions(listCache);
     }
 
     private static User user(long id) {

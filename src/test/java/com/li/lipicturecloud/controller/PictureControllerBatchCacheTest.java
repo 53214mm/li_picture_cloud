@@ -1,6 +1,8 @@
 package com.li.lipicturecloud.controller;
 
 import cn.hutool.json.JSONUtil;
+import com.li.lipicturecloud.infrastructure.cache.PictureListCache;
+import com.li.lipicturecloud.AI.service.AiPictureSaveService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -64,10 +66,14 @@ class PictureControllerBatchCacheTest {
     private ValueOperations<String, String> values;
     private PictureController controller;
     private PictureService pictureService;
+    private SpaceService spaceService;
+    private PictureListCache listCache;
+    private StringRedisTemplate redisTemplate;
     private SpaceAuthorizationAccessService authorizationAccessService;
     private HttpServletRequest request;
     private User owner;
     private Picture storedPicture;
+    private List<Picture> storedPage;
     private Map<String, String> redisEntries;
     private List<String> redisReads;
 
@@ -76,10 +82,10 @@ class PictureControllerBatchCacheTest {
     void setUp() {
         controller = new PictureController();
         pictureService = mock(PictureService.class);
-        SpaceService spaceService = mock(SpaceService.class);
+        spaceService = mock(SpaceService.class);
         UserService userService = mock(UserService.class);
         authorizationAccessService = mock(SpaceAuthorizationAccessService.class);
-        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        redisTemplate = mock(StringRedisTemplate.class);
         values = mock(ValueOperations.class);
         request = mock(HttpServletRequest.class);
         redisEntries = new LinkedHashMap<>();
@@ -98,6 +104,8 @@ class PictureControllerBatchCacheTest {
         storedPicture.setCategory("before-category");
         storedPicture.setTags(JSONUtil.toJsonStr(List.of("before-tag")));
 
+        storedPage = List.of(storedPicture);
+
         when(spaceService.getById(SPACE_ID)).thenReturn(space);
         when(userService.getLoginUserEntity(request)).thenReturn(owner);
         when(pictureService.getQueryWrapper(any(PictureQueryRequest.class)))
@@ -105,8 +113,8 @@ class PictureControllerBatchCacheTest {
         when(pictureService.page(any(Page.class), any(QueryWrapper.class)))
                 .thenAnswer(invocation -> {
                     Page<Picture> page = invocation.getArgument(0);
-                    page.setTotal(1);
-                    page.setRecords(List.of(storedPicture));
+                    page.setTotal(storedPage.size());
+                    page.setRecords(storedPage);
                     return page;
                 });
         when(pictureService.getPictureVOPage(any(Page.class), eq(request)))
@@ -133,7 +141,35 @@ class PictureControllerBatchCacheTest {
         ReflectionTestUtils.setField(controller, "spaceService", spaceService);
         ReflectionTestUtils.setField(controller, "userService", userService);
         ReflectionTestUtils.setField(controller, "authorizationAccessService", authorizationAccessService);
-        ReflectionTestUtils.setField(controller, "stringRedisTemplate", redisTemplate);
+        listCache = new PictureListCache(redisTemplate);
+        ReflectionTestUtils.setField(controller, "pictureListCache", listCache);
+    }
+
+    @Test
+    void aiSaveRefreshesTheAlreadyCachedDefaultSpacePage() {
+        assertBefore(readCachedPage());
+        assertBefore(readCachedPage());
+        verifyDatabaseReads(1);
+
+        Space owned = spaceService.getById(SPACE_ID);
+        when(spaceService.getOwnedPrivateSpace(owner.getId())).thenReturn(owned);
+        String url = "https://cdn.example.com/after.png";
+        when(pictureService.uploadPicture(eq(url), any(), eq(owner))).thenAnswer(invocation -> {
+            Picture saved = new Picture();
+            saved.setId(PICTURE_ID + 1);
+            saved.setUserId(owner.getId());
+            saved.setSpaceId(SPACE_ID);
+            saved.setName("after");
+            storedPage = List.of(saved, storedPicture);
+            return PictureVO.objToVo(saved);
+        });
+        var saveService = new AiPictureSaveService(spaceService, pictureService, listCache);
+        assertThat(saveService.save(url, "after", owner)).contains("图片 ID: " + (PICTURE_ID + 1));
+
+        var page = readCachedResponse().getData();
+        assertThat(page.getRecords()).extracting(PictureVO::getName).containsExactly("after", "before");
+        assertThat(page.getTotal()).isEqualTo(2);
+        verifyDatabaseReads(2);
     }
 
     @Test
@@ -261,9 +297,11 @@ class PictureControllerBatchCacheTest {
 
         var restarted = new PictureController();
         for (String field : List.of("pictureService", "spaceService", "userService",
-                "authorizationAccessService", "stringRedisTemplate")) {
+                "authorizationAccessService")) {
             ReflectionTestUtils.setField(restarted, field, ReflectionTestUtils.getField(controller, field));
         }
+        listCache = new PictureListCache(redisTemplate);
+        ReflectionTestUtils.setField(restarted, "pictureListCache", listCache);
         controller = restarted;
         storedPicture.setName("new upload");
         controller.uploadPictureByBatch(upload, request);
@@ -336,7 +374,7 @@ class PictureControllerBatchCacheTest {
     }
 
     private void evictLocalCacheOnly() {
-        Cache<?, ?> cache = (Cache<?, ?>) ReflectionTestUtils.getField(controller, "LOCAL_CACHE");
+        Cache<?, ?> cache = (Cache<?, ?>) ReflectionTestUtils.getField(listCache, "localCache");
         assertThat(cache).isNotNull();
         cache.invalidateAll();
     }
