@@ -30,7 +30,18 @@
           <h2 v-if="group.label">{{ group.label }}</h2>
           <div class="results">
             <article v-for="item in group.items" :key="item.assetId" class="result">
-              <component :is="item.pictureId ? RouterLink : 'div'"
+              <template v-if="item.kind === 'PDF'">
+                <small>PDF 文档</small>
+                <h2>{{ item.fileName }}</h2>
+                <ul class="pdf-pages">
+                  <li v-for="page in item.pages" :key="page.pageNo">
+                    <RouterLink :to="pageLink(item.documentId,page.pageNo)">第 {{ page.pageNo }} 页</RouterLink>
+                    <q>{{ page.evidence }}</q>
+                  </li>
+                </ul>
+                <small v-if="item.morePages">另有 {{ item.morePages }} 页也出现了这些词</small>
+              </template>
+              <component v-else :is="item.pictureId ? RouterLink : 'div'"
                          v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
                 <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
                      :style="{ aspectRatio: item.width > 0 && item.height > 0 ? item.width + '/' + item.height : 'auto' }" />
@@ -53,6 +64,7 @@ import { RouterLink } from 'vue-router'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
 import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
+import { pageLink } from '@/utils/documentPage'
 import { formatDate } from '@/utils/date'
 
 const query = ref('')
@@ -81,4 +93,6 @@ onBeforeUnmount(dispose)
 .result { padding: 1rem; border: 1px solid #a5aab266; border-radius: .75rem; overflow-wrap: anywhere; }
 .result h2 { font-size: 1.1rem; }
 .result img { width: 100%; max-height: 22rem; object-fit: contain; }
+.pdf-pages { padding-inline-start: 1.2rem; }
+.pdf-pages q { display: block; margin: .3rem 0 .8rem; }
 </style>

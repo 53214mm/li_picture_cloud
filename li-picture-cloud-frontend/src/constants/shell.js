@@ -29,6 +29,7 @@ export const shellMeta = {
   register: publicPage('注册'),
   gallery: { title: '图库', section: 'gallery', layout: 'adaptive', workspace: 'fluid', frame: 'legacy' },
   'picture-detail': { title: '图片详情', section: 'gallery', layout: 'adaptive', workspace: 'fluid', frame: 'legacy' },
+  'document-detail': workspace('阅读文档', 'spaces'),
   'picture-upload': workspace('上传图片', 'spaces', 'text'),
   spaces: workspace('空间管理', 'spaces'),
   'space-create': workspace('创建空间', 'spaces', 'text'),

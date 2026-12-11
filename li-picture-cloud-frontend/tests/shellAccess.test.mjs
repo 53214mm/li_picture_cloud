@@ -28,7 +28,7 @@ test('route metadata separates public, adaptive, protected and admin legacy work
   assert.equal(shellMeta.home.layout, 'public')
   assert.equal(shellMeta.gallery.layout, 'adaptive')
   assert.equal(shellMeta.gallery.workspace, 'fluid')
-  for (const name of ['my-space', 'space-create', 'space-detail', 'spaces', 'space-analyze', 'picture-upload', 'model-gateway', 'companion']) {
+  for (const name of ['my-space', 'space-create', 'space-detail', 'document-detail', 'spaces', 'space-analyze', 'picture-upload', 'model-gateway', 'companion']) {
     assert.equal(shellMeta[name].requiresAuth, true, name)
     assert.equal(shellMeta[name].frame, 'legacy', name)
   }

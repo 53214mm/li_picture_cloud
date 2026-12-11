@@ -33,10 +33,10 @@
               </p>
             </div>
             <div class="header-actions">
-              <button v-if="canUploadPictures" class="btn btn-primary btn-sm" @click="showUpload = !showUpload">
+              <button v-if="materialTab === 'pictures' && canUploadPictures" class="btn btn-primary btn-sm" @click="showUpload = !showUpload">
                 {{ showUpload ? '取消上传' : '+ 上传图片' }}
               </button>
-              <button v-if="canEditPictures" class="btn btn-outline btn-sm" @click="toggleBatchMode">
+              <button v-if="materialTab === 'pictures' && canEditPictures" class="btn btn-outline btn-sm" @click="toggleBatchMode">
                 {{ batchMode ? '退出批量' : '批量管理' }}
               </button>
               <button v-if="canManageMembers" class="btn btn-outline btn-sm" @click="showMembers = true">成员管理</button>
@@ -48,7 +48,7 @@
           <div class="space-meter">
             <div class="meter-item">
               <div class="meter-label">
-                <span>图片数量</span>
+                <span>素材数量</span>
                 <span>{{ space.totalCount }} / {{ space.maxCount }}</span>
               </div>
               <div class="meter-bar">
@@ -72,6 +72,13 @@
           <p>{{ permissionError }}</p>
           <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadSpace">重新加载空间权限</button>
         </div>
+        <div v-if="canViewPictures" class="upload-tabs" aria-label="素材类型">
+          <button :class="{active:materialTab==='pictures'}" :aria-pressed="materialTab==='pictures'" @click="materialTab='pictures'">图片</button>
+          <button :class="{active:materialTab==='documents'}" :aria-pressed="materialTab==='documents'" @click="materialTab='documents'">文档</button>
+        </div>
+        <SpaceDocumentPanel v-if="materialTab==='documents' && canViewPictures" :key="spaceId"
+                            :space-id="spaceId" :permissions="permissions" @changed="loadSpace" @access-denied="refreshDocumentAccess" />
+        <template v-if="materialTab==='pictures'">
         <div v-if="showUpload && canUploadPictures" class="upload-panel">
           <div class="upload-tabs">
             <button
@@ -176,6 +183,7 @@
             </button>
           </template>
         </PictureList>
+        </template>
       </template>
     </div>
 
@@ -254,6 +262,7 @@ import request from '@/api/request'
 import PictureList from '@/components/PictureList.vue'
 import ShareModal from '@/components/ShareModal.vue'
 import ImageEditModal from '@/components/ImageEditModal.vue'
+import SpaceDocumentPanel from '@/components/space/SpaceDocumentPanel.vue'
 import SpaceMemberPanel from '@/components/space/SpaceMemberPanel.vue'
 import { getMySpacePermissions, listMyTeamSpaces } from '@/api/spaceUser'
 import { SPACE_ROLE, SPACE_TYPE, spaceLevelText, spaceRoleText, spaceTypeText, formatSize, formatDate } from '@/constants/space'
@@ -273,6 +282,7 @@ let disposed = false
 const ownsView = generation => !disposed && generation === viewGeneration
 
 // 空间信息
+const materialTab = ref('pictures')
 const space = ref(null)
 const loading = ref(true)
 const spaceError = ref('')
@@ -457,6 +467,11 @@ onBeforeUnmount(() => {
   spaceReadGeneration += 1
   pictureReadGeneration += 1
 })
+
+function refreshDocumentAccess() {
+  materialTab.value = 'pictures'
+  loadSpace()
+}
 
 async function loadSpace() {
   const generation = viewGeneration
