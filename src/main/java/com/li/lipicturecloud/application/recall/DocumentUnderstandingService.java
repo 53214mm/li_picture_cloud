@@ -6,6 +6,11 @@ import com.li.lipicturecloud.domain.recall.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -18,6 +23,10 @@ import com.li.lipicturecloud.infrastructure.document.PdfPageReader;
 public class DocumentUnderstandingService {
     public static final String TEXT_MODEL = "pdfbox";
     public static final String TEXT_PROMPT_VERSION = "pdf-text-v1";
+    // 每页生成两条向量，五页对应模型的一批十条输入。
+    private static final int VECTOR_BATCH_SIZE = 10;
+    private static final int PAGE_CALL_ATTEMPTS = 3;
+    private static final int VECTOR_CALL_ATTEMPTS = 5;
     static final Duration LEASE = Duration.ofSeconds(300);
 
     private final AssetRepository assets;
@@ -29,6 +38,12 @@ public class DocumentUnderstandingService {
     private final ModelUsageService usage;
     private final Clock clock;
     private final String modelName;
+    private final Sleeper sleeper;
+
+    @FunctionalInterface
+    public interface Sleeper {
+        void sleep(Duration delay) throws InterruptedException;
+    }
 
     private static final class QuotaExhausted extends RuntimeException { QuotaExhausted() { super(null, null, false, false); } }
 
@@ -53,10 +68,10 @@ public class DocumentUnderstandingService {
                 if (!quota.tryAcquire(RecallQuota.Kind.UNDERSTAND, a.ownerUserId())) throw new QuotaExhausted();
                 UnderstandingModel.Result r;
                 try {
-                    r = model.understand(page.jpeg());
+                    r = understandPage(a, token, page);
+                    if (r == null) return false;
                 } catch (IllegalStateException modelRejected) {          // D-16：单页被拒，跳过这一页
                     rejected[0]++;
-                    recordFailure(a, "MODEL_REJECTED");
                     return true;
                 }
                 usage.recordSuccess(a.ownerUserId(), ModelTask.RECALL_UNDERSTANDING, null, ModelProvider.DASHSCOPE,
@@ -81,7 +96,6 @@ public class DocumentUnderstandingService {
             return;
         } catch (UnderstandingModel.RetryableException failure) {
             retry(a, token, failure.code());
-            recordFailure(a, failure.code());
             return;
         } catch (RuntimeException failure) {
             retry(a, token, "SOURCE_ERROR");
@@ -95,6 +109,60 @@ public class DocumentUnderstandingService {
                 (System.nanoTime() - started) / 1_000_000, heapMax[0] / 1_048_576);
     }
 
+    /** 返回 null 表示等待期间丢失租约，调用方须停止读页。 */
+    private UnderstandingModel.Result understandPage(Asset asset, String token, PdfPageReader.Page page) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return callModel(asset.id(), page);
+            } catch (UnderstandingModel.RetryableException failure) {
+                recordFailure(asset, failure.code());
+                if (attempt == PAGE_CALL_ATTEMPTS || !waitBeforeRetry(attempt, "RATE_LIMITED".equals(failure.code()))) {
+                    throw failure;
+                }
+                if (!assets.extendLease(asset.id(), token, clock.instant().plus(LEASE))) return null;
+            } catch (IllegalStateException rejected) {
+                recordFailure(asset, "MODEL_REJECTED");
+                throw rejected;
+            } catch (RuntimeException unexpected) {
+                recordFailure(asset, "SOURCE_ERROR");
+                throw unexpected;
+            }
+        }
+    }
+
+    private UnderstandingModel.Result callModel(long assetId, PdfPageReader.Page page) {
+        long started = System.nanoTime();
+        long outputTokens = -1;
+        String code = "SOURCE_ERROR";
+        try {
+            var result = model.understandPdfPage(page.jpeg());
+            outputTokens = result.outputTokens();
+            code = "OK";
+            return result;
+        } catch (UnderstandingModel.RetryableException failure) {
+            code = failure.code();
+            outputTokens = failure.outputTokens();
+            throw failure;
+        } catch (IllegalStateException rejected) {
+            code = "MODEL_REJECTED";
+            throw rejected;
+        } finally {
+            log.info("pdf_page_model assetId={} page={} ms={} outTokens={} result={}",
+                    assetId, page.pageNo(), (System.nanoTime() - started) / 1_000_000, outputTokens, code);
+        }
+    }
+
+    private boolean waitBeforeRetry(int attempt, boolean rateLimited) {
+        long seconds = rateLimited || attempt > 2 ? 10 : (attempt == 1 ? 2 : 6);
+        try {
+            sleeper.sleep(Duration.ofSeconds(seconds));
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     private static long heapUsed() { Runtime r = Runtime.getRuntime(); return r.totalMemory() - r.freeMemory(); }
 
     private boolean publish(Asset a, String token, List<AssetRepository.SegmentDraft> drafts) {
@@ -106,7 +174,11 @@ public class DocumentUnderstandingService {
                 texts.add(PdfPageDocuments.describe(a.fileName(), d.pageNo(), d.understanding()));
                 texts.add(RecallDocuments.textForVector(d.understanding()));
             }
-            List<float[]> vectors = embedder.embedAll(texts);                       // 每页两条，embedder 内部按 10 条分批
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (int offset = 0; offset < texts.size(); offset += VECTOR_BATCH_SIZE) {
+                var batch = texts.subList(offset, Math.min(offset + VECTOR_BATCH_SIZE, texts.size()));
+                if (!embedBatch(id, token, offset, batch, vectors)) return false;
+            }
             var write = assets.replaceSegmentsIfClaimed(id, token, drafts);          // empty → return
             if (write.isEmpty()) return false;
             staged = write.get().segmentIds();
@@ -131,6 +203,39 @@ public class DocumentUnderstandingService {
                 }
             }
             return false;
+        }
+    }
+
+    private boolean embedBatch(long id, String token, int offset, List<String> texts, List<float[]> vectors) {
+        for (int attempt = 1; ; attempt++) {
+            if (!assets.extendLease(id, token, clock.instant().plus(LEASE))) return false;
+            long started = System.nanoTime();
+            try {
+                var batch = embedder.embedAll(texts);
+                if (batch.size() != texts.size()) throw new IllegalStateException("incomplete embedding batch");
+                vectors.addAll(batch);
+                log.info("pdf_vector_batch assetId={} offset={} size={} attempt={} ms={} result=OK",
+                        id, offset, texts.size(), attempt, (System.nanoTime() - started) / 1_000_000);
+                return true;
+            } catch (RestClientException failure) {
+                int status = failure instanceof RestClientResponseException response ? response.getStatusCode().value() : 0;
+                boolean transientFailure = status == 0
+                        ? failure instanceof ResourceAccessException || failure.contains(IOException.class)
+                        : status == 408 || status == 429 || status >= 500;
+                log.warn("pdf_vector_batch assetId={} offset={} size={} attempt={} ms={} result={} httpStatus={}",
+                        id, offset, texts.size(), attempt, (System.nanoTime() - started) / 1_000_000,
+                        failure.getClass().getSimpleName(), status);
+                if (!transientFailure || attempt == VECTOR_CALL_ATTEMPTS) {
+                    assets.markFailed(id, token, "INDEX_ERROR");
+                    return false;
+                }
+                if (!waitBeforeRetry(attempt, status == 429)) return false;
+            } catch (RuntimeException invalidBatch) {
+                log.warn("pdf_vector_batch assetId={} offset={} size={} attempt={} result={}",
+                        id, offset, texts.size(), attempt, invalidBatch.getClass().getSimpleName());
+                assets.markFailed(id, token, "INDEX_ERROR");
+                return false;
+            }
         }
     }
 

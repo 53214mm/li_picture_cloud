@@ -80,7 +80,7 @@ public class RecallConfiguration {
         @Bean DocumentUnderstandingService documentUnderstandingService(AssetRepository assets,DocumentPages pages,
                 UnderstandingModel model,RecallEmbedder embedder,RecallIndex index,RecallQuota quota,
                 ModelUsageService usage,Clock clock,RecallProperties p) {
-            return new DocumentUnderstandingService(assets,pages,model,embedder,index,quota,usage,clock,p.understandModel());
+            return new DocumentUnderstandingService(assets,pages,model,embedder,index,quota,usage,clock,p.understandModel(),Thread::sleep);
         }
         @Bean AssetUnderstandingService assetUnderstandingService(AssetRepository assets,RecallImageSource images,
                 UnderstandingModel model,RecallEmbedder embedder,RecallIndex index,RecallQuota quota,
