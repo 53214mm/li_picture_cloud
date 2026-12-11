@@ -355,6 +355,30 @@ class RecallSearchServiceTest {
         assertThat(item.morePages()).isZero();
     }
 
+    @Test void failedPickerStillShowsLiterallyMatchedPdfPages() {
+        pdf(4);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
+        var result = service.get(99, service.create(99, "紫藤折纸调度法").searchId(), "one");
+        var pdf = result.items().stream().filter(item -> "PDF".equals(item.kind())).toList();
+        assertThat(pdf).hasSize(1);
+        assertThat(pdf.getFirst().documentId()).isEqualTo(7L);
+        assertThat(pdf.getFirst().pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
+        assertThat(pdf.getFirst().pages().getFirst().evidence()).contains("紫藤折纸调度法");
+        assertThat(pdf.getFirst().reason()).contains("命中");
+        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，先按相似度给你最接近的几张");
+    }
+
+    @Test void failedPickerWithNothingLiteralDoesNotClaimNotFound() {
+        pdf(4);
+        files.remove(21L);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
+        var result = service.get(99, service.create(99, "土豆火星驾驶舱").searchId(), "one");
+        verify(picker).pick(anyString(),anyList());
+        assertThat(result.items()).isEmpty();
+        assertThat(result.pickUnavailable()).isTrue();
+        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试");
+    }
+
     @Test void failedPickerDoesNotInventDocumentPagesForUnrelatedQuery() {
         pdf(4);
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));

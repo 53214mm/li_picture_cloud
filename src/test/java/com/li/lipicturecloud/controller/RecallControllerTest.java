@@ -32,7 +32,7 @@ class RecallControllerTest {
     @Test void bindsCursorAndViewOnActualHttpRoute() throws Exception {
         enable();
         var api=MockMvcBuilders.standaloneSetup(controller).build();
-        when(service.get(7,"s","many",12)).thenReturn(new RecallSearchService.Results(List.of(),12,26,true,0,null,true,24));
+        when(service.get(7,"s","many",12)).thenReturn(new RecallSearchService.Results(List.of(),12,26,true,0,null,true,24,false));
         api.perform(get("/recall/searches/s").accept(org.springframework.http.MediaType.APPLICATION_JSON).param("view","many").param("cursor","12"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.hasMore").value(true))
                 .andExpect(jsonPath("$.data.totalCount").value(26)).andExpect(jsonPath("$.data.nextCursor").value(24));

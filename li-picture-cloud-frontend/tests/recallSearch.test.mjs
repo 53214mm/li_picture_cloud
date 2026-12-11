@@ -40,6 +40,18 @@ test('没找到时展示模型说明，整理中的数量保留', async () => {
   assert.equal(c.state.scopeHint, '还有 3 张图在整理，这次只查了已经整理好的部分')
 })
 
+test('挑选失败且无字面命中时，显示重试提示并区分于确认未找到', async () => {
+  const note = '绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试'
+  const api = {
+    create: async () => ({ searchId: 's', view: 'one' }),
+    get: async () => ({ done: true, items: [], pickUnavailable: true, note })
+  }
+  const c = createRecallSearchController({ api, timer: fakeTimer() })
+  await c.search('土豆火星驾驶舱')
+  assert.equal(c.state.one.phase, 'inconclusive')
+  assert.equal(c.state.one.note, note)
+})
+
 test('新查询开始后迟到的旧结果无效', async () => {
   let finish
   const oldResult = new Promise(resolve => { finish = resolve })

@@ -20,7 +20,8 @@ public class RecallSearchService {
     public record Created(String searchId,String view,long pendingInScope) {}
     public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean hasMore,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor) {}
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean pickUnavailable) {}
     private final RecallScopeResolver scopes;
     private final AssetRepository assets;
     private final RecallIndex index;
@@ -207,7 +208,7 @@ public class RecallSearchService {
         ensurePick(s);
         var pickResult = store.findPick(id).orElse(new PickResult(RUNNING, List.of(), null, s.createdAt()));
         if(pickResult.state()==RUNNING && clock.instant().isBefore(pickResult.updatedAt().plus(timeout).plusSeconds(1))) {
-            return new Results(List.of(),0,null,false,pending,null,null,null);
+            return new Results(List.of(),0,null,false,pending,null,null,null,false);
         }
         boolean fallback=pickResult.state()!=DONE;
         List<Long> ranked=s.rankedAssetIds();
@@ -215,9 +216,10 @@ public class RecallSearchService {
         boolean changed=ranked.stream().limit(20).anyMatch(a -> !visible.assets().containsKey(a));
         Map<Long,String> chosen=new LinkedHashMap<>();
         if(fallback) {
-            // 图片沿用相似度兜底；PDF 页码须由成功的挑选结果确认。
+            // 仅用最佳页的字面命中决定 PDF 是否参与兜底，页码和依据仍取自本次会话。
             ranked.stream().filter(visible.assets()::containsKey)
-                    .filter(idToShow -> visible.assets().get(idToShow).kind() == AssetKind.IMAGE)
+                    .filter(idToShow -> visible.assets().get(idToShow).kind() == AssetKind.IMAGE
+                            || !s.hitTerms().getOrDefault(idToShow, List.of()).isEmpty())
                     .limit(3).forEach(idToShow -> chosen.put(idToShow,literal(s,idToShow)));
         } else {
             for(var pick:pickResult.picks()) {
@@ -229,9 +231,10 @@ public class RecallSearchService {
         var currentPages = readyPages(s,chosen.keySet());
         var items = chosen.entrySet().stream().map(e -> item(s,currentPages,visible, e.getKey(), e.getValue())).toList();
         String note=changed?(items.isEmpty()?"没有找到":null):pickResult.note();
-        if (fallback && items.isEmpty()) note = "没有找到";
+        boolean unavailableWithoutItems = fallback && items.isEmpty();
+        if (unavailableWithoutItems) note = "绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试";
         else if(fallback && note==null) note="绫页这次没来得及细看，先按相似度给你最接近的几张";
-        return new Results(items,items.size(),items.size(),true,pending,note,null,null);
+        return new Results(items,items.size(),items.size(),true,pending,note,null,null,unavailableWithoutItems);
     }
 
     private String literal(RecallSearch s,long a) {
@@ -278,7 +281,7 @@ public class RecallSearchService {
         Integer total = state == JudgeProgress.State.DONE ? visibleCount : null;
         String note = state == JudgeProgress.State.FAILED ? "绫页有一部分没看完，先给你看已经找到的"
                 : done && visibleCount == 0 ? "没有找到" : null;
-        return new Results(items, shown, total, done, pending, note, !done || shown < visibleCount, next);
+        return new Results(items, shown, total, done, pending, note, !done || shown < visibleCount, next, false);
     }
 
     private Set<Long> readyPages(RecallSearch s,Collection<Long> ids) {
