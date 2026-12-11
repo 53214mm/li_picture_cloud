@@ -119,4 +119,17 @@ class PgRecallIndexIntegrationTest {
         assertThat(hits.stream().filter(h->h.assetId()==-601)).hasSize(5);
         assertThat(hits).extracting(RecallHit::assetId).contains(-701L);
     }
+
+    @Test void supplementaryCountOnlyIncludesRequestedAssetsAndQualifyingTerms() {
+        Random r=new Random(17);
+        var input=List.of(segment(0,r),segment(1,r),segment(2,r));
+        pg.upsert(input);
+        reference.upsert(input);
+        var words=Set.of("图","词1");
+        var vector=vector(r);
+        var result=pg.documentPageScores(SCOPE,vector,words,Set.of(-300L));
+        assertThat(result).extracting(RecallHit::segmentId).contains(-1001L);
+        assertThat(pg.documentPageScores(SCOPE,vector,words,Set.of(-301L))).isEmpty();
+        assertThat(pg.documentPageScores(new RecallScope(0,List.of()),vector,words,Set.of(-300L))).isEmpty();
+    }
 }

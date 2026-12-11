@@ -43,11 +43,11 @@ class RecallJudgeRunnerTest {
         when(config.judgeTimeout()).thenReturn(Duration.ofSeconds(3));
         when(config.judgeModel()).thenReturn("flash");
         when(visibility.currentSegments(any(),any(),anyList())).thenAnswer(call -> {
-            Map<Long,AssetSegment> result = new HashMap<>();
+            Map<Long,Understanding> result = new HashMap<>();
             List<Long> ids = call.getArgument(2);
             if (assemblyFailure && ids.getFirst()==21L) throw new IllegalStateException(QUERY);
             for (long id : ids) if (!replaced.contains(id))
-                result.put(id,new AssetSegment(id+1000,id,1,new Understanding(""+id,"","","",List.of()),"flash","v"));
+                result.put(id,new Understanding(""+id,"","","",List.of()));
             return result;
         });
         when(model.judge(anyString(),anyList())).thenAnswer(call -> {
@@ -160,5 +160,15 @@ class RecallJudgeRunnerTest {
                 {"state":"RUNNING","judgedBatches":3,"emptyRun":1,"matches":[],"updatedAt":"2026-12-01T00:00:00Z"}
                 """, JudgeProgress.class);
         assertThat(old.failedBatches()).isZero();
+    }
+
+    @Test void judgeReceivesDocumentNameAndActualPageNumber() {
+        Asset asset=mock(Asset.class);
+        when(asset.kind()).thenReturn(AssetKind.PDF);
+        var segment=new AssetSegment(1001,1,4,new Understanding("1","","","",List.of()),"pdfbox","text");
+        var labeled=RecallCandidates.of(asset,"开题.pdf",segment,"");
+        doReturn(Map.of(1L,labeled)).when(visibility).currentSegments(any(),any(),anyList());
+        run(1,Runnable::run);
+        verify(model).judge(anyString(),argThat(batch -> batch.getFirst().understanding().summary().contains("开题.pdf》第 4 页")));
     }
 }

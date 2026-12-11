@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Set;
 
 public interface RecallIndex {
+    /** Rank all pages of shortlisted documents using the same scope and scoring as search. */
+    List<RecallHit> documentPageScores(RecallScope scope, float[] vector, Set<String> terms, Set<Long> documentAssets);
     void upsert(List<IndexedSegment> segments);
     void removeSegments(Collection<Long> segmentIds);
     void removeByAsset(long assetId);

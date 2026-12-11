@@ -119,8 +119,8 @@ public class RecallConfiguration {
             return new java.util.concurrent.ThreadPoolExecutor(size,size,0,java.util.concurrent.TimeUnit.SECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(capacity),Thread.ofPlatform().name(prefix,1).factory());
         }
-        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures) {
-            return new RecallVisibility(assets, pictures);
+        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures, com.li.lipicturecloud.mapper.DocumentMapper documents) {
+            return new RecallVisibility(assets, pictures, documents);
         }
         @Bean RecallJudgeRunner recallRunner(RecallVisibility visibility, RecallScopeResolver scopes, JudgeModel judge,
                 RecallSearchStore store, ModelUsageService usage, Clock clock, RecallProperties config,

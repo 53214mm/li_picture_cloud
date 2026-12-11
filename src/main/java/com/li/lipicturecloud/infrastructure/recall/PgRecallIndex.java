@@ -67,7 +67,7 @@ public class PgRecallIndex implements RecallIndex {
         });
     }
 
-    private static final String SEARCH = """
+    private static final String SCORED = """
             WITH q AS (SELECT CAST(? AS vector) AS v, CAST(? AS text[]) AS t),
             scored AS (
                 SELECT s.segment_id, s.asset_id,
@@ -78,8 +78,10 @@ public class PgRecallIndex implements RecallIndex {
                 FROM recall_segment_index s, q
                 WHERE (s.origin = 'DEVICE' AND s.owner_user_id = ?)
                    OR (s.origin = 'CLOUD' AND s.space_id = ANY(?))
-            ),
-            ranked AS (
+            )
+            """;
+    private static final String SEARCH = SCORED + """
+            , ranked AS (
                 SELECT segment_id, asset_id, d, x, l, 0.45 * d + 0.30 * x + 0.25 * l AS score,
                        row_number() OVER (PARTITION BY asset_id ORDER BY 0.45 * d + 0.30 * x + 0.25 * l DESC, segment_id) AS rn
                 FROM scored
@@ -100,14 +102,36 @@ public class PgRecallIndex implements RecallIndex {
                 ps.setArray(4, connection.createArrayOf("bigint", scope.spaceIds().toArray(Long[]::new)));
                 ps.setInt(5, SEGMENTS_PER_ASSET);
                 ps.setInt(6, Math.clamp(limit, 0, MAX_SEGMENTS));
-                List<RecallHit> hits = new ArrayList<>();
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        double d = rs.getDouble(3), x = rs.getDouble(4), l = rs.getDouble(5);
-                        hits.add(new RecallHit(rs.getLong(1), rs.getLong(2), RecallScoring.score(d, x, l), d, x, l));
-                    }
-                }
-                return hits;
+                return readHits(ps);
+            }
+        });
+    }
+    private static List<RecallHit> readHits(PreparedStatement ps) throws java.sql.SQLException {
+        List<RecallHit> hits = new ArrayList<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                double d = rs.getDouble(3), x = rs.getDouble(4), l = rs.getDouble(5);
+                hits.add(new RecallHit(rs.getLong(1), rs.getLong(2), RecallScoring.score(d, x, l), d, x, l));
+            }
+        }
+        return hits;
+    }
+
+    @Override
+    public List<RecallHit> documentPageScores(RecallScope scope, float[] vector, Set<String> terms, Set<Long> documentAssets) {
+        if (documentAssets.isEmpty()) return List.of();
+        String sql = SCORED + """
+                SELECT segment_id, asset_id, d, x, l FROM scored WHERE asset_id = ANY(?)
+                ORDER BY 0.45*d + 0.30*x + 0.25*l DESC, segment_id
+                """;
+        return jdbc.execute((ConnectionCallback<List<RecallHit>>) connection -> {
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                ps.setString(1, PgVectorLiteral.of(vector));
+                ps.setArray(2, connection.createArrayOf("text", terms.toArray(String[]::new)));
+                ps.setLong(3, scope.userId());
+                ps.setArray(4, connection.createArrayOf("bigint", scope.spaceIds().toArray(Long[]::new)));
+                ps.setArray(5, connection.createArrayOf("bigint", documentAssets.toArray(Long[]::new)));
+                return readHits(ps);
             }
         });
     }

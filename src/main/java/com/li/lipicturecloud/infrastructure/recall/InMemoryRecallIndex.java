@@ -45,4 +45,13 @@ public class InMemoryRecallIndex implements RecallIndex {
         double lexical = RecallScoring.lexical(terms, s.terms());
         return new RecallHit(s.segmentId(), s.assetId(), RecallScoring.score(desc, text, lexical), desc, text, lexical);
     }
+
+    @Override
+    public List<RecallHit> documentPageScores(RecallScope scope, float[] vector, Set<String> terms, Set<Long> documentAssets) {
+        return segments.values().stream().filter(s -> documentAssets.contains(s.assetId()))
+                .filter(s -> s.origin() == AssetOrigin.CLOUD && scope.spaceIds().contains(s.spaceId()))
+                .map(s -> hit(s, vector, terms))
+                .sorted(Comparator.comparingDouble(RecallHit::score).reversed().thenComparingLong(RecallHit::segmentId))
+                .toList();
+    }
 }

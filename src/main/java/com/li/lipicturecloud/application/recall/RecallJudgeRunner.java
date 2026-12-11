@@ -109,7 +109,7 @@ public class RecallJudgeRunner {
             var segment = segments.get(id);
             if (segment == null) continue;
             submitted.add(id);
-            candidates.add(new JudgeModel.Candidate(submitted.size(), segment.understanding()));
+            candidates.add(new JudgeModel.Candidate(submitted.size(), segment));
         }
         if (submitted.isEmpty()) return new Batch(List.of(), null);
         var result = model.judge(s.query(), candidates);
