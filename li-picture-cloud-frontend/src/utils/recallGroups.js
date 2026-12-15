@@ -45,6 +45,7 @@ export function groupByBatchAndDay(items, options) {
 }
 
 export function countText({ shown, total, items }) {
+  if (!shown) return ''
   if (hasDocument(items)) {
     return total == null ? `已显示 ${shown} 条结果` : `共 ${total} 条结果，已显示 ${shown} 条`
   }

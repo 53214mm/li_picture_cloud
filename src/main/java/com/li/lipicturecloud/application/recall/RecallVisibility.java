@@ -13,18 +13,22 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class RecallVisibility {
     record Visible(Map<Long,Asset> assets, Map<Long,Picture> pictures, Map<Long,Document> documents) {}
+    record CurrentSegment(Understanding understanding, AssetKind kind) {}
     private final AssetRepository assets;
     private final PictureMapper pictures;
 
     private final DocumentMapper documents;
 
-    Map<Long,Understanding> currentSegments(RecallSearch search, RecallScope scope, List<Long> ids) {
+    Map<Long, CurrentSegment> currentSegments(RecallSearch search, RecallScope scope, List<Long> ids) {
         var visible = load(search, scope, ids);
         var byId = assets.findSegmentsByIds(visible.assets().keySet().stream().map(search.segmentOf()::get).toList());
-        Map<Long,Understanding> segments = new HashMap<>();
-        for (var id : visible.assets().keySet()) {
+        Map<Long, CurrentSegment> segments = new HashMap<>();
+        for (var asset : visible.assets().values()) {
+            long id = asset.id();
             var segment = byId.get(search.segmentOf().get(id));
-            if (segment != null && segment.assetId() == id) segments.put(id,candidate(search,visible,visible.assets().get(id),segment));
+            if (segment != null && segment.assetId() == id) {
+                segments.put(id, new CurrentSegment(candidate(search, visible, asset, segment), asset.kind()));
+            }
         }
         return segments;
     }

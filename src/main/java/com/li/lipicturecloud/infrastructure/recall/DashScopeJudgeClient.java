@@ -7,6 +7,9 @@ import java.util.stream.Collectors;
 
 public class DashScopeJudgeClient implements JudgeModel {
     static final String PROMPT_VERSION = "judge-v1";
+    static final String DOCUMENT_PROMPT_VERSION = "judge-v1-doc1";
+    static final String DOCUMENT_HINT = "\n有些候选是用户 PDF 文档里的某一页，它们的「说明」以「PDF 文档《文件名》第 N 页」开头；"
+            + "这些候选的理由要写成文档或原文里的内容（例如\"原文提到……\"），不要写\"图中\"\"图片\"。";
     static final String JUDGE_PROMPT = """
             你是绫页，在帮用户从他自己的图片里找"一类"图。用户的说法：
             「%s」
@@ -14,7 +17,7 @@ public class DashScopeJudgeClient implements JudgeModel {
             - 说法里提到的软件、网站或游戏，可以放宽到同一家族（例如说微信，企业微信也算）；
             - 但说法的核心内容必须能在这张图里看到：图里要真的有用户说的那种东西或那件事，只是同一个领域、或者恰好出现了同样的字眼，不算；
             - 拿不准的不算。
-            对符合的每一张，用一句不超过 20 个字的话说明理由，理由只能写候选信息里出现过的内容。
+            对符合的每一张，用一句不超过 20 个字的话说明理由，理由只能写候选信息里出现过的内容。%s
             只输出 JSON：{"match": [{"id": 编号, "reason": "理由"}]}
 
             候选：
@@ -32,7 +35,8 @@ public class DashScopeJudgeClient implements JudgeModel {
     public Result judge(String query, List<Candidate> candidates) {
         var batch = candidates.stream().limit(20).toList();
         String lines = batch.stream().map(this::line).collect(Collectors.joining("\n"));
-        var reply = caller.chat(model, JUDGE_PROMPT.formatted(query, lines), 1200);
+        String hint = batch.stream().anyMatch(Candidate::document) ? DOCUMENT_HINT : "";
+        var reply = caller.chat(model, JUDGE_PROMPT.formatted(query, hint, lines), 1200);
         var entries = reply.content().path("match");
         if (!entries.isArray()) throw new RetryableException("PARSE_ERROR");
         var valid = batch.stream().map(Candidate::number).collect(Collectors.toSet());

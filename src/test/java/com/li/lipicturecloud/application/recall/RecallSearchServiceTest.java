@@ -313,6 +313,31 @@ class RecallSearchServiceTest {
                 .containsExactlyInAnyOrder(tuple("PDF 文档《开题报告.pdf》第 4 页", true), tuple("错误", false));
     }
 
+    @Test void pdfCandidatesNoMatchUsesFixedNote() {
+        pdf(4);
+        when(picker.pick(anyString(), anyList())).thenReturn(new PickModel.Result(List.of(),
+                "没有找到相符的内容，候选图片均为《海岸考察记录》相关的虚构文档页面", "flash", 2, 2));
+
+        var result = service.get(99, service.create(99, "月球背面蓝莓育苗舱编号YK842").searchId(), "one");
+        assertThat(result.items()).isEmpty();
+        assertThat(result.note()).isEqualTo("没有找到");
+    }
+
+    @Test void pdfCandidatesWithPickDropModelNote() {
+        pdf(4);
+        when(picker.pick(anyString(), anyList())).thenReturn(new PickModel.Result(
+                List.of(new PickModel.Pick(1, "原文提到紫藤折纸调度法")), "找到了这张图片", "flash", 2, 2));
+
+        var result = service.get(99, service.create(99, "紫藤折纸调度法").searchId(), "one");
+        assertThat(result.note()).isNull();
+        assertThat(result.items()).singleElement().satisfies(item -> {
+            assertThat(item.kind()).isEqualTo("PDF");
+            assertThat(item.pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
+            assertThat(item.pages().getFirst().evidence()).contains("紫藤折纸调度法");
+            assertThat(item.reason()).isEqualTo("原文提到紫藤折纸调度法");
+        });
+    }
+
     @Test void bestPageIsReturnedWithOriginalEvidenceAndPickerLabel() {
         pdf(4);
         var item=service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one").items().getFirst();

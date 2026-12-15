@@ -50,7 +50,14 @@ test('计数文案：结果里有 PDF 时改用"条结果"，纯图片不变', (
   assert.equal(countText({ shown: 3, total: 5, items: [img, pdf, img] }), '共 5 条结果，已显示 3 条')
   assert.equal(countText({ shown: 1, total: null, items: [pdf] }), '已显示 1 条结果')
   assert.equal(countText({ shown: 2, total: 2, items: [img, img] }), '共 2 张，已显示 2 张')
-  assert.equal(countText({ shown: 0, total: 0, items: [] }), '共 0 张，已显示 0 张')
+  assert.equal(countText({ shown: 0, total: 0, items: [] }), '')
+})
+
+test('结果为 0 时不出计数行，不论类型和总数是否已知', () => {
+  assert.equal(countText({ shown: 0, total: 0, items: [] }), '')
+  assert.equal(countText({ shown: 0, total: 0 }), '')
+  assert.equal(countText({ shown: 0, total: null, items: [] }), '')
+  assert.equal(countText({ shown: 0, total: 5, items: [] }), '')
 })
 
 test('续看的段标题：段里有 PDF 时用"条结果"', () => {

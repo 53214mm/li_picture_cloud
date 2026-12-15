@@ -185,7 +185,11 @@ public class RecallSearchService {
                 CostSource.PLATFORM,new ModelUsageSnapshot(result.inputTokens(),result.outputTokens(),null,null));
         var picks=result.picks().stream().filter(p -> originalNumbers.containsKey(p.number()))
                 .map(p -> new PickModel.Pick(originalNumbers.get(p.number()),p.reason())).limit(3).toList();
-        return finished(DONE,picks,result.note());
+        String note = result.note();
+        if (candidates.stream().anyMatch(PickModel.Candidate::document)) {
+            note = picks.isEmpty() ? "没有找到" : null;
+        }
+        return finished(DONE, picks, note);
     }
 
     private PickResult finished(PickResult.State state, List<PickModel.Pick> picks, String note) {

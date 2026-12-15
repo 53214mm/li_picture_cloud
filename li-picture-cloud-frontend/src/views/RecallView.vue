@@ -21,7 +21,7 @@
       <p v-if="state.phase === 'error'" role="alert">{{ state.errorText }}</p>
       <p v-else-if="state.view === 'many' && !part.done">绫页还在找…</p>
       <p v-else-if="state.phase === 'searching'">绫页正在找…</p>
-      <p v-if="state.view === 'many'">{{ countText({ shown: part.items.length, total: part.total, items: part.items }) }}</p>
+      <p v-if="state.view === 'many' && countLabel">{{ countLabel }}</p>
       <h2 v-if="part.phase === 'empty'">没有找到</h2>
       <p v-if="part.note && !(part.phase === 'empty' && part.note === '没有找到')">{{ part.note }}</p>
       <div v-for="batch in batches" :key="batch.batch" class="recall-batch">
@@ -72,6 +72,11 @@ const input = ref(null)
 const tabs = [{ value: 'one', label: '找一张' }, { value: 'many', label: '看同类' }]
 const { state, search, switchView, loadMore, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
 const part = computed(() => state.view === 'many' ? state.many : state.one)
+const countLabel = computed(() => countText({
+  shown: part.value.items.length,
+  total: part.value.total,
+  items: part.value.items
+}))
 const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(part.value.items)
   : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: part.value.items }] }])
 function submit() { if (query.value.trim()) search(query.value.trim()) }
