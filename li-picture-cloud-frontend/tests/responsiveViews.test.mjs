@@ -52,6 +52,16 @@ test('空间管理、上传和创建空间用素材标注共享的数量额度',
   assert.doesNotMatch(create, /最多图片数/)
 })
 
+test('找回结果只在 PDF 分支提供查看链接，并保留每页入口', () => {
+  const view = read('src/views/RecallView.vue')
+  const pdf = view.match(/<template v-if="item\.kind === 'PDF'">([\s\S]*?)<\/template>/)?.[1]
+  assert.ok(pdf)
+  assert.match(pdf, /v-if="primaryPageLink\(item\)"/)
+  assert.match(pdf, /:to="primaryPageLink\(item\)"[\s\S]*?>\s*查看\s*<\/RouterLink>/)
+  assert.match(pdf, /:to="pageLink\(item\.documentId,\s*page\.pageNo\)"/)
+  assert.doesNotMatch(view.replace(pdf, ''), /primaryPageLink\(item\)/)
+})
+
 test('space and AI surfaces define phone layouts', () => {
   for (const file of [
     'views/MySpaceView.vue',

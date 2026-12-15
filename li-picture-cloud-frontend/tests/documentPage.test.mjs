@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clampPage, pageLink, pdfStatusLabel, pdfStatusTitle } from '../src/utils/documentPage.js'
+import { clampPage, pageLink, pdfStatusLabel, pdfStatusTitle, primaryPageLink } from '../src/utils/documentPage.js'
 
 test('页码截到 1..总页数，非法值回到第 1 页', () => {
   assert.equal(clampPage('4', 7), 4)
@@ -14,6 +14,20 @@ test('页码截到 1..总页数，非法值回到第 1 页', () => {
 
 test('命中页链接带上文档编号和页码', () => {
   assert.deepEqual(pageLink(123, 4), { path: '/document/123', query: { page: '4' } })
+})
+
+test('查看与首个命中页共用链接，保留文档编号和实际页码', () => {
+  const item = { documentId: '7', pages: [{ pageNo: 2 }, { pageNo: 5 }] }
+  assert.deepEqual(primaryPageLink(item), pageLink('7', 2))
+  const id = '9223372036854775806'
+  assert.deepEqual(primaryPageLink({ documentId: id, pages: [{ pageNo: 4 }] }), pageLink(id, 4))
+})
+
+test('没有文档或可打开的命中页时不生成查看链接', () => {
+  assert.equal(primaryPageLink({ documentId: '7', pages: [] }), null)
+  assert.equal(primaryPageLink({ documentId: '7' }), null)
+  assert.equal(primaryPageLink({ pages: [{ pageNo: 2 }] }), null)
+  assert.equal(primaryPageLink({ documentId: '7', pages: [{}] }), null)
 })
 
 test('文档状态文案', () => {

@@ -8,6 +8,12 @@ export function pageLink(id, page) {
   return { path: '/document/' + id, query: { page: String(page) } }
 }
 
+export function primaryPageLink(item) {
+  const pageNo = item?.pages?.[0]?.pageNo
+  if (!item?.documentId || !pageNo) return null
+  return pageLink(item.documentId, pageNo)
+}
+
 function missingPages(status, readyPages, pageCount) {
   if (status !== 'READY' || !Number.isInteger(readyPages) || readyPages < 0 || !Number.isInteger(pageCount)) return 0
   return Math.max(0, pageCount - readyPages)

@@ -31,8 +31,14 @@
           <div class="results">
             <article v-for="item in group.items" :key="item.assetId" class="result">
               <template v-if="item.kind === 'PDF'">
-                <small>PDF 文档</small>
-                <h2>{{ item.fileName }}</h2>
+                <div class="result-head">
+                  <div>
+                    <small>PDF 文档</small>
+                    <h2>{{ item.fileName }}</h2>
+                  </div>
+                  <RouterLink v-if="primaryPageLink(item)" :to="primaryPageLink(item)" class="btn btn-outline btn-sm"
+                              :aria-label="`查看《${item.fileName}》第 ${item.pages[0].pageNo} 页`">查看</RouterLink>
+                </div>
                 <ul class="pdf-pages">
                   <li v-for="page in item.pages" :key="page.pageNo">
                     <RouterLink :to="pageLink(item.documentId,page.pageNo)">第 {{ page.pageNo }} 页</RouterLink>
@@ -64,7 +70,7 @@ import { RouterLink } from 'vue-router'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
 import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
-import { pageLink } from '@/utils/documentPage'
+import { pageLink, primaryPageLink } from '@/utils/documentPage'
 import { formatDate } from '@/utils/date'
 
 const query = ref('')
@@ -97,6 +103,9 @@ onBeforeUnmount(dispose)
 .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.2rem; margin-top: 1.5rem; }
 .result { padding: 1rem; border: 1px solid #a5aab266; border-radius: .75rem; overflow-wrap: anywhere; }
 .result h2 { font-size: 1.1rem; }
+.result-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
+.result-head > div { min-width: 0; }
+.result-head .btn { flex: none; }
 .result img { width: 100%; max-height: 22rem; object-fit: contain; }
 .pdf-pages { padding-inline-start: 1.2rem; }
 .pdf-pages q { display: block; margin: .3rem 0 .8rem; }
