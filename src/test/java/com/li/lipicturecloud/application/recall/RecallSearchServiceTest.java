@@ -6,6 +6,7 @@ import com.li.lipicturecloud.infrastructure.recall.InMemoryRecallIndex;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.li.lipicturecloud.model.entity.Picture;
 import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -149,7 +150,9 @@ class RecallSearchServiceTest {
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
         var s=service.create(99,"晶石");
         assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.FAILED);
-        assertThat(service.get(99,s.searchId(),"one").items().getFirst().reason()).contains("晶石");
+        var result = service.get(99, s.searchId(), "one");
+        assertThat(result.items().getFirst().reason()).contains("晶石");
+        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，先按相似度给你最接近的几张");
     }
 
     @Test void queuedPickerTimesOutWithoutBlockingPolling() throws Exception {
@@ -301,6 +304,15 @@ class RecallSearchServiceTest {
         return ids;
     }
 
+    @Test void onlyPdfCandidatesAreMarkedAsDocumentsForPicker() {
+        pdf(4);
+        service.create(99, "紫藤折纸调度法");
+        ArgumentCaptor<List<PickModel.Candidate>> supplied = ArgumentCaptor.captor();
+        verify(picker).pick(eq("紫藤折纸调度法"), supplied.capture());
+        assertThat(supplied.getValue()).extracting(c -> c.understanding().summary(), PickModel.Candidate::document)
+                .containsExactlyInAnyOrder(tuple("PDF 文档《开题报告.pdf》第 4 页", true), tuple("错误", false));
+    }
+
     @Test void bestPageIsReturnedWithOriginalEvidenceAndPickerLabel() {
         pdf(4);
         var item=service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one").items().getFirst();
@@ -365,7 +377,7 @@ class RecallSearchServiceTest {
         assertThat(pdf.getFirst().pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
         assertThat(pdf.getFirst().pages().getFirst().evidence()).contains("紫藤折纸调度法");
         assertThat(pdf.getFirst().reason()).contains("命中");
-        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，先按相似度给你最接近的几张");
+        assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE_WITH_DOCUMENTS).endsWith("几条结果");
     }
 
     @Test void failedPickerWithNothingLiteralDoesNotClaimNotFound() {
@@ -384,5 +396,6 @@ class RecallSearchServiceTest {
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
         var result=service.get(99,service.create(99,"土豆火星驾驶舱").searchId(),"one");
         assertThat(result.items()).noneMatch(item -> "PDF".equals(item.kind()));
+        assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE);
     }
 }

@@ -21,7 +21,7 @@
       <p v-if="state.phase === 'error'" role="alert">{{ state.errorText }}</p>
       <p v-else-if="state.view === 'many' && !part.done">绫页还在找…</p>
       <p v-else-if="state.phase === 'searching'">绫页正在找…</p>
-      <p v-if="state.view === 'many'">{{ countText({ shown: part.items.length, total: part.total }) }}</p>
+      <p v-if="state.view === 'many'">{{ countText({ shown: part.items.length, total: part.total, items: part.items }) }}</p>
       <h2 v-if="part.phase === 'empty'">没有找到</h2>
       <p v-if="part.note && !(part.phase === 'empty' && part.note === '没有找到')">{{ part.note }}</p>
       <div v-for="batch in batches" :key="batch.batch" class="recall-batch">

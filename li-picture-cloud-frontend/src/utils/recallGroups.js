@@ -26,6 +26,11 @@ export function groupByDay(items, { now = new Date() } = {}) {
   }
   return [...groups.values()]
 }
+
+function hasDocument(items) {
+  return Array.isArray(items) && items.some(item => item?.kind === 'PDF')
+}
+
 export function groupByBatchAndDay(items, options) {
   const batches = new Map()
   for (const item of items) {
@@ -34,11 +39,14 @@ export function groupByBatchAndDay(items, options) {
   }
   return [...batches.entries()].sort(([a], [b]) => a - b).map(([batch, cards]) => ({
     batch,
-    title: batch === 1 ? '' : `继续看 · 又找到 ${cards.length} 张`,
+    title: batch === 1 ? '' : `继续看 · 又找到 ${cards.length} ${hasDocument(cards) ? '条结果' : '张'}`,
     groups: groupByDay(cards, options)
   }))
 }
 
-export function countText({ shown, total }) {
+export function countText({ shown, total, items }) {
+  if (hasDocument(items)) {
+    return total == null ? `已显示 ${shown} 条结果` : `共 ${total} 条结果，已显示 ${shown} 条`
+  }
   return total == null ? `已显示 ${shown} 张` : `共 ${total} 张，已显示 ${shown} 张`
 }

@@ -6,7 +6,11 @@ import java.util.List;
 
 public interface PickModel {
     Result pick(String query, List<Candidate> candidates);   // candidates 最多 20 条，编号从 1 开始
-    record Candidate(int number, Instant capturedAt, Understanding understanding) { }
+    record Candidate(int number, Instant capturedAt, Understanding understanding, boolean document) {
+        public Candidate(int number, Instant capturedAt, Understanding understanding) {
+            this(number, capturedAt, understanding, false);
+        }
+    }
     record Pick(int number, String reason) { }
     record Result(List<Pick> picks, String note, String model, long inputTokens, long outputTokens) { }
 }

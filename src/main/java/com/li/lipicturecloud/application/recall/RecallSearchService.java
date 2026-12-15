@@ -17,6 +17,9 @@ import static com.li.lipicturecloud.application.recall.PickResult.State.*;
 @Slf4j
 @RequiredArgsConstructor
 public class RecallSearchService {
+    static final String FALLBACK_NOTE = "绫页这次没来得及细看，先按相似度给你最接近的几张";
+    static final String FALLBACK_NOTE_WITH_DOCUMENTS = "绫页这次没来得及细看，先按相似度给你最接近的几条结果";
+
     public record Created(String searchId,String view,long pendingInScope) {}
     public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean hasMore,
@@ -151,8 +154,7 @@ public class RecallSearchService {
     private void finishFailure(RecallSearch s,Throwable error) {
         Throwable cause=error instanceof CompletionException ? error.getCause() : error;
         var state=cause instanceof TimeoutException ? TIMED_OUT : FAILED;
-        store.savePick(s.id(), finished(state,List.of(),"绫页这次没来得及细看，先按相似度给你最接近的几张"));
-
+        store.savePick(s.id(), finished(state, List.of(), FALLBACK_NOTE));
     }
 
     private PickResult pick(RecallSearch s) {
@@ -166,7 +168,8 @@ public class RecallSearchService {
             var segment=segments.get(s.segmentOf().get(top.get(i)));
             if(asset==null || segment==null || segment.assetId()!=asset.id()) continue;
             int number=candidates.size()+1;
-            candidates.add(new PickModel.Candidate(number,asset.capturedAt(),RecallVisibility.candidate(s,visible,asset,segment)));
+            candidates.add(new PickModel.Candidate(number, asset.capturedAt(),
+                    RecallVisibility.candidate(s, visible, asset, segment), asset.kind() == AssetKind.PDF));
             originalNumbers.put(number,i+1);
         }
         if(candidates.isEmpty()) return finished(DONE,List.of(),"没有找到");
@@ -232,8 +235,12 @@ public class RecallSearchService {
         var items = chosen.entrySet().stream().map(e -> item(s,currentPages,visible, e.getKey(), e.getValue())).toList();
         String note=changed?(items.isEmpty()?"没有找到":null):pickResult.note();
         boolean unavailableWithoutItems = fallback && items.isEmpty();
-        if (unavailableWithoutItems) note = "绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试";
-        else if(fallback && note==null) note="绫页这次没来得及细看，先按相似度给你最接近的几张";
+        if (unavailableWithoutItems) {
+            note = "绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试";
+        } else if (fallback) {
+            boolean hasDocument = items.stream().anyMatch(item -> "PDF".equals(item.kind()));
+            note = hasDocument ? FALLBACK_NOTE_WITH_DOCUMENTS : FALLBACK_NOTE;
+        }
         return new Results(items,items.size(),items.size(),true,pending,note,null,null,unavailableWithoutItems);
     }
 

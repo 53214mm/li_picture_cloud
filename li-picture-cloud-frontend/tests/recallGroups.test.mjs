@@ -42,3 +42,21 @@ test('续看的同日图片只在新段内按时间排序', () => {
   assert.deepEqual(parts.map(part => part.groups[0].label), ['12月8日', '12月8日'])
   assert.deepEqual(parts.map(part => part.groups[0].items.map(item => item.assetId)), [[10, 5], [8, 1]])
 })
+
+test('计数文案：结果里有 PDF 时改用"条结果"，纯图片不变', () => {
+  const img = { kind: 'IMAGE' }
+  const pdf = { kind: 'PDF' }
+  assert.equal(countText({ shown: 2, total: 2, items: [pdf, pdf] }), '共 2 条结果，已显示 2 条')
+  assert.equal(countText({ shown: 3, total: 5, items: [img, pdf, img] }), '共 5 条结果，已显示 3 条')
+  assert.equal(countText({ shown: 1, total: null, items: [pdf] }), '已显示 1 条结果')
+  assert.equal(countText({ shown: 2, total: 2, items: [img, img] }), '共 2 张，已显示 2 张')
+  assert.equal(countText({ shown: 0, total: 0, items: [] }), '共 0 张，已显示 0 张')
+})
+
+test('续看的段标题：段里有 PDF 时用"条结果"', () => {
+  const card = (batch, hour, kind) => ({ batch, kind, assetId: hour, capturedAt: Date.UTC(2026, 11, 8, hour) })
+  const parts = recallGroups.groupByBatchAndDay(
+    [card(1, 5, 'IMAGE'), card(2, 1, 'PDF'), card(2, 2, 'IMAGE'), card(3, 3, 'IMAGE')],
+    { now: new Date('2026-12-09') })
+  assert.deepEqual(parts.map(part => part.title), ['', '继续看 · 又找到 2 条结果', '继续看 · 又找到 1 张'])
+})
