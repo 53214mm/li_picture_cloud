@@ -26,7 +26,7 @@ class PdfPageReaderTest {
         assertThat(reader.read(f, pages::add)).isTrue();
         assertThat(pages).extracting(PdfPageReader.Page::pageNo).containsExactly(1, 2, 3, 4, 5);
         assertThat(pages.get(3).text()).contains("ZEPHYR LANTERN 7731");
-        assertThat(pages).allMatch(p -> p.jpeg() == null);
+        assertThat(pages).allMatch(p -> p.jpeg() == null && !p.unreadable());
     }
 
     @Test void imageOnlyPageIsRenderedAsJpegWithinLimits() throws Exception {
@@ -34,9 +34,30 @@ class PdfPageReaderTest {
         List<PdfPageReader.Page> pages = new ArrayList<>();
         reader.read(f, pages::add);
         byte[] jpeg = pages.getFirst().jpeg();
+        assertThat(pages.getFirst().unreadable()).isFalse();
         assertThat(jpeg).isNotNull();
         BufferedImage img = ImageIO.read(new ByteArrayInputStream(jpeg));
         assertThat(Math.max(img.getWidth(), img.getHeight())).isLessThanOrEqualTo(1600);
+    }
+
+    @Test void undecodableImageDoesNotProduceAWhiteJpeg() throws Exception {
+        List<PdfPageReader.Page> pages = new ArrayList<>();
+        assertThat(reader.read(TestPdfs.unreadableImage(dir), pages::add)).isTrue();
+        assertThat(pages).singleElement().satisfies(page -> {
+            assertThat(page.pageNo()).isEqualTo(1);
+            assertThat(page.unreadable()).isTrue();
+            assertThat(page.jpeg()).isNull();
+        });
+    }
+
+    @Test void onlyPageWithBrokenImageIsUnreadable() throws Exception {
+        List<PdfPageReader.Page> pages = new ArrayList<>();
+        assertThat(reader.read(TestPdfs.unreadableMiddlePage(dir), pages::add)).isTrue();
+        assertThat(pages).extracting(PdfPageReader.Page::pageNo, PdfPageReader.Page::unreadable)
+                .containsExactly(tuple(1, false), tuple(2, true), tuple(3, false));
+        assertThat(pages.get(0).jpeg()).isNotEmpty();
+        assertThat(pages.get(1).jpeg()).isNull();
+        assertThat(pages.get(2).jpeg()).isNotEmpty();
     }
 
     @Test void hugePageIsScaledDownToMaxSide() throws Exception {

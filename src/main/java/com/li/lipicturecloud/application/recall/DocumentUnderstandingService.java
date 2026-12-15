@@ -52,19 +52,25 @@ public class DocumentUnderstandingService {
         if (a == null || a.kind() != AssetKind.PDF || a.status() != AssetStatus.PROCESSING || !token.equals(a.claimToken())) return;
         long started = System.nanoTime();
         List<AssetRepository.SegmentDraft> drafts = new ArrayList<>();
-        int[] rendered = {0}, rejected = {0};
+        int[] rendered = {0}, rejected = {0}, unreadable = {0};
         long[] heapMax = {heapUsed()};
         boolean completed;
         try {
             completed = pages.read(a, page -> {
                 if (!assets.extendLease(id, token, clock.instant().plus(LEASE))) return false;   // 被删除或令牌失效：停
+                heapMax[0] = Math.max(heapMax[0], heapUsed());
+                if (page.unreadable()) {
+                    unreadable[0]++;
+                    log.warn("pdf_page_unreadable assetId={} page={} error={}",
+                            id, page.pageNo(), page.imageError().getSimpleName());
+                    return true;
+                }
                 if (page.jpeg() == null) {
                     drafts.add(new AssetRepository.SegmentDraft(page.pageNo(),
                             new Understanding(page.text(), "", "", "", List.of()), TEXT_MODEL, TEXT_PROMPT_VERSION));
                     return true;
                 }
                 rendered[0]++;
-                heapMax[0] = Math.max(heapMax[0], heapUsed());
                 if (!quota.tryAcquire(RecallQuota.Kind.UNDERSTAND, a.ownerUserId())) throw new QuotaExhausted();
                 UnderstandingModel.Result r;
                 try {
@@ -102,10 +108,13 @@ public class DocumentUnderstandingService {
             return;
         }
         if (!completed) return;
-        if (drafts.isEmpty()) { assets.markFailed(id, token, "NO_CONTENT"); return; }
+        if (drafts.isEmpty()) {
+            assets.markFailed(id, token, unreadable[0] > 0 ? "UNREADABLE_IMAGE" : "NO_CONTENT");
+            return;
+        }
         if (!publish(a, token, drafts)) return;
-        log.info("pdf_processed assetId={} pages={} rendered={} rejected={} ms={} heapMaxMb={}",
-                id, drafts.size() + rejected[0], rendered[0], rejected[0],
+        log.info("pdf_processed assetId={} pages={} rendered={} rejected={} unreadable={} ms={} heapMaxMb={}",
+                id, drafts.size() + rejected[0] + unreadable[0], rendered[0], rejected[0], unreadable[0],
                 (System.nanoTime() - started) / 1_000_000, heapMax[0] / 1_048_576);
     }
 

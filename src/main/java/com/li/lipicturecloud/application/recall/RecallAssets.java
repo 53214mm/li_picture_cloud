@@ -23,6 +23,8 @@ public interface RecallAssets {
     void documentRemoved(long documentId);
     /** PROCESSING / READY / FAILED，规则同 statusByPictureIds。 */
     Map<Long, String> statusByDocumentIds(Collection<Long> documentIds);
+    /** 每份可找回文档的已整理页数。 */
+    Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> documentIds);
     /** 只有 FAILED 能重试。 */
     boolean retryDocument(long documentId);
 }

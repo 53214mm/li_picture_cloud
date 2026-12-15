@@ -195,6 +195,25 @@ class MybatisAssetRepositoryIntegrationTest {
         assertThatThrownBy(() -> pdf(7)).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
     }
 
+    @Test void readyPageCountsUseOnlyCurrentSegmentsOfRequestedReadyDocuments() {
+        long partial = pdf(7);
+        long processing = pdf(8);
+        long other = pdf(9);
+        var drafts = List.of(1, 2, 3, 5).stream()
+                .map(n -> new AssetRepository.SegmentDraft(n, CONTENT, "flash", "v1")).toList();
+        for (long id : List.of(partial, processing, other)) {
+            assertThat(assets.claim(id, "t1", NOW, NOW.plusSeconds(300))).isTrue();
+            assertThat(assets.replaceSegmentsIfClaimed(id, "t1", drafts)).isPresent();
+        }
+        assertThat(assets.markReady(partial, "t1")).isTrue();
+        assertThat(assets.markReady(other, "t1")).isTrue();
+
+        assertThat(assets.readyPagesByDocumentIds(List.of(7L, 8L))).containsOnly(entry(7L, 4));
+        assertThat(assets.readyPagesByDocumentIds(List.of(7L, 8L, 9L)))
+                .containsOnly(entry(7L, 4), entry(9L, 4));
+        assertThat(assets.readyPagesByDocumentIds(List.of())).isEmpty();
+    }
+
     @Test void replaceSegmentsWritesEveryPageInOrderAndReplacesOldOnes() {
         long id = pdf(7);
         assets.claim(id, "t1", NOW, NOW.plusSeconds(300));

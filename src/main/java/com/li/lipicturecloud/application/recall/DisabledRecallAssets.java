@@ -14,5 +14,6 @@ public class DisabledRecallAssets implements RecallAssets {
     @Override public void documentStored(long id, long spaceId, long owner, String name, Instant at) {}
     @Override public void documentRemoved(long id) {}
     @Override public Map<Long,String> statusByDocumentIds(Collection<Long> ids) { return Map.of(); }
+    @Override public Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> ids) { return Map.of(); }
     @Override public boolean retryDocument(long id) { return false; }
 }

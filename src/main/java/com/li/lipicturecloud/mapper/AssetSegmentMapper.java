@@ -10,6 +10,19 @@ import java.util.List;
 
 public interface AssetSegmentMapper extends BaseMapper<AssetSegmentEntity> {
 
+    record ReadyPageCount(long documentId, int readyPages) {}
+
+    @Select("""
+            <script>
+            SELECT a.documentId, COUNT(s.id) AS readyPages
+            FROM asset a LEFT JOIN asset_segment s ON s.assetId = a.id
+            WHERE a.kind = 'PDF' AND a.status = 'READY' AND a.documentId IN
+            <foreach item="id" collection="ids" open="(" close=")" separator=",">#{id}</foreach>
+            GROUP BY a.documentId
+            </script>
+            """)
+    List<ReadyPageCount> countReadyPages(@Param("ids") Collection<Long> documentIds);
+
     @Select("""
             <script>
             SELECT s.id FROM asset_segment s JOIN asset a ON a.id = s.assetId

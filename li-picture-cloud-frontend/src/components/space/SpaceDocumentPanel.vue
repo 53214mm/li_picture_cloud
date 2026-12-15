@@ -14,7 +14,9 @@
           <RouterLink :to="pageLink(doc.id,1)">{{ doc.name }}</RouterLink>
           <small>{{ doc.pageCount }} 页 · {{ formatSize(doc.fileSize) }} · {{ formatDate(doc.createTime) }}</small>
         </div>
-        <span>{{ pdfStatusLabel(doc.recallStatus) }}</span>
+        <span :title="pdfStatusTitle(doc.recallStatus, doc.readyPages, doc.pageCount)">
+          {{ pdfStatusLabel(doc.recallStatus, doc.readyPages, doc.pageCount) }}
+        </span>
         <button v-if="doc.recallStatus==='FAILED' && can('picture:edit')" class="btn btn-outline btn-sm" @click="change(doc,false)">重试</button>
         <button v-if="can('picture:delete')" class="btn btn-outline btn-sm" @click="change(doc,true)">删除</button>
       </li>
@@ -31,7 +33,7 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { listDocuments, uploadDocument, deleteDocument, retryDocumentRecall } from '@/api/document'
 import { hasPermission } from '@/utils/spaceAccess'
-import { pageLink, pdfStatusLabel } from '@/utils/documentPage'
+import { pageLink, pdfStatusLabel, pdfStatusTitle } from '@/utils/documentPage'
 import { formatDate, formatSize } from '@/constants/space'
 
 const props = defineProps({ spaceId: { type: [Number,String], required: true }, permissions: { type: Array, required: true } })

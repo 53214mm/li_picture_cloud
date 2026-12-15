@@ -3,11 +3,13 @@ package com.li.lipicturecloud.infrastructure.document;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImage;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.rendering.PageDrawer;
+import org.apache.pdfbox.rendering.PageDrawerParameters;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 import javax.imageio.IIOImage;
@@ -29,8 +31,18 @@ public class PdfPageReader {
         public static Limits defaults() { return new Limits(20L * 1024 * 1024, 100, 50, 1600, 150f, 0.88f); }
     }
     public record Info(int pageCount) { }
-    /** jpeg 为 null 表示文字页；text 已经过 PdfText.normalize。 */
-    public record Page(int pageNo, String text, byte[] jpeg) { }
+    /** 解码失败时不返回 JPEG，只保留异常类型。其余页中 jpeg 为 null 表示文字页。 */
+    public record Page(int pageNo, String text, byte[] jpeg, Class<? extends IOException> imageError) {
+        public Page(int pageNo, String text, byte[] jpeg) {
+            this(pageNo, text, jpeg, false);
+        }
+
+        public Page(int pageNo, String text, byte[] jpeg, boolean unreadable) {
+            this(pageNo, text, jpeg, unreadable ? IOException.class : null);
+        }
+
+        public boolean unreadable() { return imageError != null; }
+    }
     @FunctionalInterface public interface PageSink { boolean accept(Page page); }   // 返回 false 表示停止
 
     public static final class InvalidPdfException extends RuntimeException {
@@ -63,14 +75,15 @@ public class PdfPageReader {
         Info info = inspect(file);
         try (PDDocument doc = open(file)) {
             PDFTextStripper stripper = new PDFTextStripper();
-            PDFRenderer renderer = new PDFRenderer(doc);
+            var renderer = new PageRenderer(doc);
             renderer.setSubsamplingAllowed(true);          // D-03：必须开，否则 300dpi 扫描页要 130MB 以上的堆
             for (int i = 1; i <= info.pageCount(); i++) {
                 stripper.setStartPage(i);
                 stripper.setEndPage(i);
                 String text = PdfText.normalize(stripper.getText(doc));
-                byte[] jpeg = PdfText.visibleChars(text) >= limits.minTextChars() ? null : render(doc, renderer, i - 1);
-                if (!sink.accept(new Page(i, text, jpeg))) return false;
+                Page page = PdfText.visibleChars(text) >= limits.minTextChars()
+                        ? new Page(i, text, null) : render(doc, renderer, i, text);
+                if (!sink.accept(page)) return false;
             }
             return true;
         } catch (IOException e) {
@@ -78,13 +91,39 @@ public class PdfPageReader {
         }
     }
 
-    private byte[] render(PDDocument doc, PDFRenderer renderer, int index) throws IOException {
-        PDRectangle box = doc.getPage(index).getCropBox();
+    /** 每次 read 独享一个渲染器，避免 PDFBox 静默跳过坏图后把残缺的页面送去识别。 */
+    private static final class PageRenderer extends PDFRenderer {
+        private Class<? extends IOException> imageError;
+
+        PageRenderer(PDDocument doc) { super(doc); }
+
+        @Override
+        protected PageDrawer createPageDrawer(PageDrawerParameters parameters) throws IOException {
+            var drawer = new PageDrawer(parameters) {
+                @Override
+                public void drawImage(PDImage image) throws IOException {
+                    try {
+                        super.drawImage(image);
+                    } catch (IOException e) {
+                        // PDFBox 的默认异常处理会把 PDF 内的过滤器名写进日志。该页整页丢弃。
+                        imageError = e.getClass();
+                    }
+                }
+            };
+            drawer.setAnnotationFilter(getAnnotationsFilter());
+            return drawer;
+        }
+    }
+
+    private Page render(PDDocument doc, PageRenderer renderer, int pageNo, String text) throws IOException {
+        PDRectangle box = doc.getPage(pageNo - 1).getCropBox();
         float maxPt = Math.max(box.getWidth(), box.getHeight());
         float scale = Math.min(limits.maxSidePx() / maxPt, limits.maxDpi() / 72f);
-        BufferedImage image = renderer.renderImage(index, scale, ImageType.RGB);
+        renderer.imageError = null;
+        BufferedImage image = renderer.renderImage(pageNo - 1, scale, ImageType.RGB);
         try {
-            return jpeg(image, limits.jpegQuality());       // ImageIO jpg writer，MODE_EXPLICIT，写进 ByteArrayOutputStream
+            if (renderer.imageError != null) return new Page(pageNo, text, null, renderer.imageError);
+            return new Page(pageNo, text, jpeg(image, limits.jpegQuality()));
         } finally {
             image.flush();
         }

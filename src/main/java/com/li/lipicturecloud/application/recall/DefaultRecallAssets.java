@@ -64,6 +64,9 @@ public class DefaultRecallAssets implements RecallAssets {
     @Override public Map<Long,String> statusByDocumentIds(Collection<Long> ids) {
         return labels(assets.statusByDocumentIds(ids));
     }
+    @Override public Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> ids) {
+        return assets.readyPagesByDocumentIds(ids);
+    }
     @Override public boolean retryDocument(long id) {
         boolean reset = assets.findByDocumentId(id).map(a -> assets.resetFailed(a.id(),clock.instant())).orElse(false);
         if (reset) AfterCommit.run(worker::nudge);

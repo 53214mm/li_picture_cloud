@@ -13,8 +13,9 @@ public class DocumentVO {
     private Integer pageCount;
     private Date createTime;
     private String recallStatus;
+    private Integer readyPages;
 
-    public static DocumentVO of(Document document, String status) {
+    public static DocumentVO of(Document document, String status, Integer readyPages) {
         DocumentVO result = new DocumentVO();
         result.setId(document.getId());
         result.setSpaceId(document.getSpaceId());
@@ -23,6 +24,7 @@ public class DocumentVO {
         result.setPageCount(document.getPageCount());
         result.setCreateTime(document.getCreateTime());
         result.setRecallStatus(status);
+        result.setReadyPages(readyPages);
         return result;
     }
 }

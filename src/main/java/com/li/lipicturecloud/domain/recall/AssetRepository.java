@@ -58,6 +58,8 @@ public interface AssetRepository {
     long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
     Optional<Asset> findByDocumentId(long documentId);
     Map<Long, AssetStatus> statusByDocumentIds(Collection<Long> documentIds);
+    /** 仅统计 READY 文档已有的页段，页码允许不连续。 */
+    Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> documentIds);
     void markDeletingByDocument(long documentId);                       // 清空 token
     /** 只领取指定类型的到期素材。取代原来的 findDue(now, limit)。 */
     List<Long> findDue(Instant now, int limit, AssetKind kind);

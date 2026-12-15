@@ -3,14 +3,20 @@ package com.li.lipicturecloud.application.recall;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.domain.airuntime.*;
 import com.li.lipicturecloud.domain.recall.*;
+import com.li.lipicturecloud.infrastructure.document.PdfPageReader;
+import com.li.lipicturecloud.infrastructure.document.TestPdfs;
 import com.li.lipicturecloud.infrastructure.recall.InMemoryRecallIndex;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.li.lipicturecloud.infrastructure.document.PdfPageReader;
+import java.nio.file.Path;
 import java.time.*;
 import java.util.List;
 import java.util.Set;
@@ -64,6 +70,54 @@ class DocumentUnderstandingServiceTest {
         assertThat(assets.findSegment(id, 2).orElseThrow().model()).isEqualTo("flash");
         assertThat(assets.findSegment(id, 1).orElseThrow().promptVersion()).isEqualTo(DocumentUnderstandingService.TEXT_PROMPT_VERSION);
         assertThat(hits()).extracting(RecallHit::assetId).containsOnly(id).hasSize(3);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void undecodablePageIsNotChargedOrIndexedAndDoesNotRenumberFollowingPages(
+            @TempDir Path dir, CapturedOutput output) throws Exception {
+        Path file = TestPdfs.unreadableMiddlePage(dir);
+        var reader = new PdfPageReader(PdfPageReader.Limits.defaults());
+        pages = (asset, sink) -> reader.read(file, sink);
+
+        service.process(id, "t1");
+
+        assertThat(state().status()).isEqualTo(AssetStatus.READY);
+        verify(model, times(2)).understandPdfPage(any());
+        verify(quota, times(2)).tryAcquire(RecallQuota.Kind.UNDERSTAND, 99);
+        assertThat(assets.findSegment(id, 1)).isPresent();
+        assertThat(assets.findSegment(id, 2)).isEmpty();
+        assertThat(assets.findSegment(id, 3)).isPresent();
+        assertThat(hits()).hasSize(2);
+        assertThat(output.getAll()).contains("pdf_page_unreadable assetId=" + id + " page=2 error=IOException",
+                "pdf_processed assetId=" + id + " pages=3 rendered=2 rejected=0 unreadable=1", "heapMaxMb=")
+                .doesNotContain("FooDecode");
+    }
+
+    @Test void onlyUndecodablePageFailsWithoutAnyModelOrQuotaUse(@TempDir Path dir) throws Exception {
+        Path file = TestPdfs.unreadableImage(dir);
+        var reader = new PdfPageReader(PdfPageReader.Limits.defaults());
+        pages = (asset, sink) -> reader.read(file, sink);
+
+        service.process(id, "t1");
+
+        assertThat(state().status()).isEqualTo(AssetStatus.FAILED);
+        assertThat(state().failCode()).isEqualTo("UNREADABLE_IMAGE");
+        assertThat(assets.findSegment(id, 1)).isEmpty();
+        verifyNoInteractions(model, quota, embedder, index, usage);
+    }
+
+    @Test void unreadablePageTakesPrecedenceOverNoContentWhenTheRemainingScanIsRejected() {
+        pages = (asset, sink) -> sink.accept(new PdfPageReader.Page(1, "", null, true)) && sink.accept(scan(2));
+        when(model.understandPdfPage(any())).thenThrow(new IllegalStateException("rejected"));
+
+        service.process(id, "t1");
+
+        assertThat(state().status()).isEqualTo(AssetStatus.FAILED);
+        assertThat(state().failCode()).isEqualTo("UNREADABLE_IMAGE");
+        verify(model).understandPdfPage(any());
+        verify(quota).tryAcquire(RecallQuota.Kind.UNDERSTAND, 99);
+        verifyNoInteractions(embedder, index);
     }
 
     @Test void describeCarriesFileNameAndPageNumber() {

@@ -7,6 +7,7 @@ import com.li.lipicturecloud.infrastructure.document.TestPdfs;
 import com.li.lipicturecloud.manager.CosManager;
 import com.li.lipicturecloud.manager.auth.SpaceAuthorizationAccessService;
 import com.li.lipicturecloud.manager.auth.model.SpaceUserPermissionConstant;
+import com.li.lipicturecloud.model.dto.document.DocumentQueryRequest;
 import com.li.lipicturecloud.model.vo.DocumentVO;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,6 +23,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.*;
+import java.util.List;
 import java.util.Map;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -121,6 +123,28 @@ class DocumentServiceTest {
                 .checkSpaceForUser(SpaceUserPermissionConstant.PICTURE_VIEW, 5L, 98L);
         assertThatThrownBy(() -> service.openFile(vo.getId(), 98L)).isInstanceOf(BusinessException.class);
         verify(cos, never()).getObject(any());
+    }
+
+    @Test void listAndDetailReportPageCountsOnlyForReadyDocuments() throws Exception {
+        var partial = service.upload(pdf("partial.pdf", 5), 5L, 99L);
+        var complete = service.upload(pdf("complete.pdf", 3), 5L, 99L);
+        var pending = service.upload(pdf("pending.pdf", 2), 5L, 99L);
+        assertThat(pending.getReadyPages()).isNull();
+        when(recall.statusByDocumentIds(anyCollection())).thenReturn(Map.of(
+                partial.getId(), "READY", complete.getId(), "READY", pending.getId(), "PROCESSING"));
+        when(recall.readyPagesByDocumentIds(anyCollection())).thenReturn(Map.of(
+                partial.getId(), 4, complete.getId(), 3));
+        DocumentQueryRequest query = new DocumentQueryRequest();
+        query.setSpaceId(5L);
+
+        assertThat(service.listPage(query, 99L).getRecords())
+                .extracting(DocumentVO::getId, DocumentVO::getPageCount, DocumentVO::getReadyPages)
+                .containsExactlyInAnyOrder(tuple(partial.getId(), 5, 4), tuple(complete.getId(), 3, 3),
+                        tuple(pending.getId(), 2, null));
+        verify(recall).readyPagesByDocumentIds(argThat(ids ->
+                ids.size() == 2 && ids.containsAll(List.of(partial.getId(), complete.getId()))));
+        assertThat(service.getVO(partial.getId(), 99L).getReadyPages()).isEqualTo(4);
+        assertThat(service.getVO(pending.getId(), 99L).getReadyPages()).isNull();
     }
 
     @Test void voNeverExposesStorageKey() throws Exception {

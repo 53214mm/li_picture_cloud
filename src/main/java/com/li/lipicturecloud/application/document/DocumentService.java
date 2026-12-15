@@ -135,9 +135,8 @@ public class DocumentService {
         auth.checkSpaceForUser(PICTURE_VIEW, query.getSpaceId(), userId);
         Page<Document> page = documents.selectPage(new Page<>(query.getCurrent(), query.getPageSize()),
                 new QueryWrapper<Document>().eq("spaceId",query.getSpaceId()).orderByDesc("createTime","id"));
-        var statuses = recall.statusByDocumentIds(page.getRecords().stream().map(Document::getId).toList());
         var result = new Page<DocumentVO>(page.getCurrent(), page.getSize(), page.getTotal());
-        result.setRecords(page.getRecords().stream().map(d -> DocumentVO.of(d,statuses.get(d.getId()))).toList());
+        result.setRecords(toViews(page.getRecords()));
         return result;
     }
 
@@ -153,8 +152,16 @@ public class DocumentService {
         ThrowUtils.throwIf(!recall.retryDocument(id), ErrorCode.OPERATION_ERROR, "只有整理失败的文档可以重试");
     }
 
+    private List<DocumentVO> toViews(List<Document> docs) {
+        var ids = docs.stream().map(Document::getId).toList();
+        var statuses = recall.statusByDocumentIds(ids);
+        var readyIds = ids.stream().filter(id -> "READY".equals(statuses.get(id))).toList();
+        Map<Long, Integer> counts = readyIds.isEmpty() ? Map.of() : recall.readyPagesByDocumentIds(readyIds);
+        return docs.stream().map(d -> DocumentVO.of(d, statuses.get(d.getId()), counts.get(d.getId()))).toList();
+    }
+
     private DocumentVO vo(Document doc) {
-        return DocumentVO.of(doc, recall.statusByDocumentIds(List.of(doc.getId())).get(doc.getId()));
+        return toViews(List.of(doc)).getFirst();
     }
 
     public DocumentVO getVO(long id, long userId) { return vo(authorized(id, userId, PICTURE_VIEW)); }

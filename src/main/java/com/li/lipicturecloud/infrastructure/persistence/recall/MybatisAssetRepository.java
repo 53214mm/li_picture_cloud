@@ -82,6 +82,13 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    public Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> documentIds) {
+        if (documentIds.isEmpty()) return Map.of();
+        return segments.countReadyPages(documentIds).stream().collect(Collectors.toMap(
+                AssetSegmentMapper.ReadyPageCount::documentId, AssetSegmentMapper.ReadyPageCount::readyPages));
+    }
+
+    @Override
     @Transactional
     public CloudUpsert upsertCloudPending(long pictureId, long spaceId, long ownerUserId, Instant capturedAt,
                                           Integer width, Integer height) {
