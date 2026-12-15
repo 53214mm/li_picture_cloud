@@ -28,7 +28,7 @@
         <div class="card-value">{{ usage.sizeUsageRatio != null ? usage.sizeUsageRatio + '%' : '∞' }}</div>
       </div>
       <div class="card">
-        <div class="card-label">图片数量</div>
+        <div class="card-label">{{ usageCountLabel(scope) }}</div>
         <div class="card-value">{{ usage.usedCount }}</div>
         <div class="card-sub" v-if="usage.maxCount">/ {{ usage.maxCount }}</div>
       </div>
@@ -79,6 +79,7 @@ import VChart from 'vue-echarts'
 import { useUserStore } from '@/stores/user'
 import { listMySpaces } from '@/api/space'
 import { SPACE_TYPE } from '@/constants/space'
+import { usageCountLabel } from '@/utils/spaceUsage'
 import {
   getSpaceUsageAnalyze, getSpaceCategoryAnalyze, getSpaceTagAnalyze,
   getSpaceSizeAnalyze, getSpaceUserAnalyze, getSpaceRankAnalyze

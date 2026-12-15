@@ -7,7 +7,7 @@
         <span v-if="role" class="badge role">{{ spaceRoleText(role) }}</span>
       </span>
     </span>
-    <span class="card-meta">{{ spaceLevelText(space.spaceLevel) }} · {{ space.totalCount || 0 }} 张图片</span>
+    <span class="card-meta">{{ spaceLevelText(space.spaceLevel) }} · {{ space.totalCount || 0 }} 个素材</span>
     <span class="usage">{{ formatSize(space.totalSize || 0) }} / {{ formatSize(space.maxSize || 0) }}</span>
   </button>
 </template>

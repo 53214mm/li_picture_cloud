@@ -75,7 +75,7 @@
             <select v-model="form.spaceId" class="input">
               <option :value="null">公共图库（无需空间）</option>
               <option v-for="sp in spaceList" :key="sp.id" :value="sp.id">
-                {{ sp.spaceName }}（{{ sp.totalCount }}/{{ sp.maxCount }} 张）
+                {{ sp.spaceName }}（{{ sp.totalCount }}/{{ sp.maxCount }} 个素材）
               </option>
             </select>
           </div>

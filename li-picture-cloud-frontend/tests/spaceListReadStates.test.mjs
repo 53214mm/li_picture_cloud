@@ -376,6 +376,8 @@ for (const outcome of ['success', 'failure']) {
     })
     await flush()
     const originals = [privateSpace, ownedTeam, joinedTeam].map(space => card(fixture.root, space.spaceName))
+    assert.match(text(originals[0]), /7 个素材/)
+    assert.doesNotMatch(text(originals[0]), /张图片/)
     const clear = button(fixture.root, '清空对话')
     const input = descendants(fixture.root).find(node => node.tag === 'input' && node.props.placeholder === '输入消息…')
     assert.ok(input, 'The actual AiAgentPanel must be rendered')
