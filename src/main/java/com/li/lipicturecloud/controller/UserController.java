@@ -119,14 +119,14 @@ public class UserController {
     /**
      * 用户注销接口
      * <p>
-     * 清除当前 Session 中的用户登录信息，使登录态失效。
+     * 作废当前会话，并尝试注销当前设备的 Sa-Token 令牌。
      * 注销后客户端需重新调用登录接口才能获取新的会话。
      *
      * @param request HTTP 请求对象，由 Servlet 容器自动注入
      * @return 封装了操作结果的统一响应体
      */
     @PostMapping("/logout")
-    @Operation(summary = "用户注销", description = "清除当前 Session 中的登录态")
+    @Operation(summary = "用户注销", description = "作废当前会话，并尝试注销当前设备的 Sa-Token 令牌")
     public BaseResponse<Boolean> userLogout(HttpServletRequest request) {
 
         boolean result = userService.userLogout(request);

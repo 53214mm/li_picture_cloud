@@ -28,6 +28,9 @@ rules:
       - primary.user
       - primary.space
       - primary.space_user
+      - primary.document
+      - primary.asset
+      - primary.asset_segment
       - primary.companion
       - primary.companion_skill
       - primary.companion_feed_run

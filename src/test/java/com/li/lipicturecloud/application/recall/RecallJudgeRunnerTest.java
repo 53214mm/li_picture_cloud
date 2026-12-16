@@ -4,6 +4,7 @@ import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.config.RecallProperties;
 import com.li.lipicturecloud.domain.recall.*;
 import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -43,11 +44,12 @@ class RecallJudgeRunnerTest {
         when(config.judgeTimeout()).thenReturn(Duration.ofSeconds(3));
         when(config.judgeModel()).thenReturn("flash");
         when(visibility.currentSegments(any(),any(),anyList())).thenAnswer(call -> {
-            Map<Long,AssetSegment> result = new HashMap<>();
+            Map<Long, RecallVisibility.CurrentSegment> result = new HashMap<>();
             List<Long> ids = call.getArgument(2);
             if (assemblyFailure && ids.getFirst()==21L) throw new IllegalStateException(QUERY);
             for (long id : ids) if (!replaced.contains(id))
-                result.put(id,new AssetSegment(id+1000,id,1,new Understanding(""+id,"","","",List.of()),"flash","v"));
+                result.put(id, new RecallVisibility.CurrentSegment(
+                        new Understanding("" + id, "", "", "", List.of()), AssetKind.IMAGE));
             return result;
         });
         when(model.judge(anyString(),anyList())).thenAnswer(call -> {
@@ -160,5 +162,22 @@ class RecallJudgeRunnerTest {
                 {"state":"RUNNING","judgedBatches":3,"emptyRun":1,"matches":[],"updatedAt":"2026-12-01T00:00:00Z"}
                 """, JudgeProgress.class);
         assertThat(old.failedBatches()).isZero();
+    }
+
+    @Test void judgeReceivesDocumentNameAndActualPageNumber() {
+        Asset asset=mock(Asset.class);
+        when(asset.kind()).thenReturn(AssetKind.PDF);
+        var segment=new AssetSegment(1001,1,4,new Understanding("1","","","",List.of()),"pdfbox","text");
+        var labeled=RecallCandidates.of(asset,"开题.pdf",segment,"");
+        var image = new Understanding("2", "", "", "图片", List.of());
+        doReturn(Map.of(1L, new RecallVisibility.CurrentSegment(labeled, AssetKind.PDF),
+                2L, new RecallVisibility.CurrentSegment(image, AssetKind.IMAGE)))
+                .when(visibility).currentSegments(any(), any(), anyList());
+
+        run(2, Runnable::run);
+        ArgumentCaptor<List<JudgeModel.Candidate>> supplied = ArgumentCaptor.captor();
+        verify(model).judge(eq(QUERY), supplied.capture());
+        assertThat(supplied.getValue()).extracting(c -> c.understanding().summary(), JudgeModel.Candidate::document)
+                .containsExactly(tuple("PDF 文档《开题.pdf》第 4 页", true), tuple("图片", false));
     }
 }

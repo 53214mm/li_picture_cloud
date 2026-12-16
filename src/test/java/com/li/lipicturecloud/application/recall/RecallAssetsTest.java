@@ -51,4 +51,24 @@ class RecallAssetsTest {
         assertThat(hooks.retry(1)).isFalse(); verifyNoInteractions(worker);
         assertThat(hooks.retry(1)).isTrue(); verify(worker).nudge();
     }
+
+    @Test void documentHooksTrackCreationRemovalAndStatus() {
+        tx.executeWithoutResult(s -> {
+            hooks.documentStored(7, 5, 99, "a.pdf", now);
+            verifyNoInteractions(worker);
+        });
+        verify(assets).createDocumentPending(7, 5, 99, "a.pdf", now);
+        verify(worker).nudge();
+        when(assets.statusByDocumentIds(List.of(7L))).thenReturn(java.util.Map.of(7L,
+                com.li.lipicturecloud.domain.recall.AssetStatus.PENDING));
+        assertThat(hooks.statusByDocumentIds(List.of(7L))).containsEntry(7L, "PROCESSING");
+        var asset = mock(com.li.lipicturecloud.domain.recall.Asset.class);
+        when(asset.id()).thenReturn(23L);
+        when(assets.findByDocumentId(7)).thenReturn(java.util.Optional.of(asset));
+        when(assets.resetFailed(eq(23L),any())).thenReturn(false,true);
+        assertThat(hooks.retryDocument(7)).isFalse();
+        assertThat(hooks.retryDocument(7)).isTrue();
+        hooks.documentRemoved(7);
+        verify(assets).markDeletingByDocument(7);
+    }
 }

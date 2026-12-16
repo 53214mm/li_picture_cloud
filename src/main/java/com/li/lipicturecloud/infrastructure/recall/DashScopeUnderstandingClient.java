@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 public class DashScopeUnderstandingClient implements UnderstandingModel {
     static final String PROMPT_VERSION = "full-v2";
@@ -29,9 +30,18 @@ public class DashScopeUnderstandingClient implements UnderstandingModel {
 
     @Override
     public Result understand(byte[] jpeg) {
+        return understand(jpeg, UnaryOperator.identity());
+    }
+
+    @Override
+    public Result understandPdfPage(byte[] jpeg) {
+        return understand(jpeg, DashScopeUnderstandingClient::escapeStringLineBreaks);
+    }
+
+    private Result understand(byte[] jpeg, UnaryOperator<String> prepareModelJson) {
         String image = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg);
         var reply = caller.chat(model, List.of(Map.of("type","image_url","image_url",Map.of("url",image)),
-                Map.of("type","text","text",FULL_PROMPT)),4500);
+                Map.of("type","text","text",FULL_PROMPT)),4500,prepareModelJson);
         var u = reply.content();
         List<String> keywords = new ArrayList<>();
         if (u.path("keywords").isArray()) u.path("keywords").forEach(k -> keywords.add(k.asText("")));
@@ -39,5 +49,31 @@ public class DashScopeUnderstandingClient implements UnderstandingModel {
         return new Result(new Understanding(u.path("text").asText(""),u.path("app").asText(""),
                 u.path("visual").asText(""),u.path("summary").asText(""),keywords),
                 model,PROMPT_VERSION,reply.inputTokens(),reply.outputTokens());
+    }
+
+    /** Some scanned pages return literal line endings inside JSON strings. Leave every other token to Jackson. */
+    private static String escapeStringLineBreaks(String json) {
+        StringBuilder out = new StringBuilder(json.length());
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString && (c == '\n' || c == '\r')) {
+                // 单个反斜杠后若直接出现换行，复用已有的转义引导符。
+                if (!escaped) out.append('\\');
+                out.append(c == '\n' ? 'n' : 'r');
+                escaped = false;
+                continue;
+            }
+            if (escaped) {
+                escaped = false;
+            } else if (inString && c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                inString = !inString;
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 }

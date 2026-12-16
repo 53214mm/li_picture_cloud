@@ -3,6 +3,7 @@ package com.li.lipicturecloud.application.recall;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.config.RecallProperties;
 import com.li.lipicturecloud.domain.airuntime.*;
+import com.li.lipicturecloud.domain.recall.AssetKind;
 import lombok.RequiredArgsConstructor;
 import java.time.Clock;
 import java.util.*;
@@ -109,7 +110,8 @@ public class RecallJudgeRunner {
             var segment = segments.get(id);
             if (segment == null) continue;
             submitted.add(id);
-            candidates.add(new JudgeModel.Candidate(submitted.size(), segment.understanding()));
+            candidates.add(new JudgeModel.Candidate(submitted.size(), segment.understanding(),
+                    segment.kind() == AssetKind.PDF));
         }
         if (submitted.isEmpty()) return new Batch(List.of(), null);
         var result = model.judge(s.query(), candidates);

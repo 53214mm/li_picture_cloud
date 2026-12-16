@@ -5,6 +5,7 @@ import com.li.lipicturecloud.application.recall.JudgeModel.*;
 import com.li.lipicturecloud.application.recall.UnderstandingModel.RetryableException;
 import com.li.lipicturecloud.domain.recall.Understanding;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import java.util.List;
 import java.util.Map;
 import static org.assertj.core.api.Assertions.*;
@@ -15,11 +16,35 @@ class DashScopeJudgeClientTest {
     final DashScopeJudgeClient client = new DashScopeJudgeClient(caller, "flash");
     final List<Candidate> candidates = List.of(new Candidate(2,new Understanding("字".repeat(301),"IDE","红色","一行\n两行",List.of())),
             new Candidate(5,new Understanding("", "", "", "", List.of())));
-    final String prompt = DashScopeJudgeClient.JUDGE_PROMPT.formatted("查",
+    final String prompt = DashScopeJudgeClient.JUDGE_PROMPT.formatted("查", "",
             "[2] 软件：IDE｜画面：红色｜说明：一行 两行｜文字：" + "字".repeat(300) + "\n[5] 软件：｜画面：｜说明：｜文字：");
 
     void answer(Object value) {
         when(caller.chat("flash",prompt,1200)).thenReturn(new DashScopeChatCaller.Reply(new ObjectMapper().valueToTree(value),7,3));
+    }
+
+    private String submittedPrompt(List<Candidate> batch) {
+        var reply = new DashScopeChatCaller.Reply(new ObjectMapper().valueToTree(Map.of("match", List.of())), 7, 3);
+        when(caller.chat(eq("flash"), anyString(), eq(1200))).thenReturn(reply);
+        client.judge("查", batch);
+        var captured = ArgumentCaptor.forClass(String.class);
+        verify(caller).chat(eq("flash"), captured.capture(), eq(1200));
+        return captured.getValue();
+    }
+
+    @Test void imageOnlyJudgePromptIsUnchanged() {
+        assertThat(DashScopeJudgeClient.PROMPT_VERSION).isEqualTo("judge-v1");
+        assertThat(submittedPrompt(candidates))
+                .contains("理由只能写候选信息里出现过的内容。\n只输出 JSON")
+                .doesNotContain("PDF");
+    }
+
+    @Test void judgePromptExplainsDocumentPagesWhenAnyCandidateIsPdf() {
+        var document = new Candidate(3, new Understanding("线索", "", "", "PDF 文档《甲.pdf》第 3 页", List.of()), true);
+        assertThat(DashScopeJudgeClient.DOCUMENT_PROMPT_VERSION).isEqualTo("judge-v1-doc1");
+        assertThat(submittedPrompt(List.of(candidates.getFirst(), document)))
+                .containsSubsequence("理由只能写候选信息里出现过的内容。", DashScopeJudgeClient.DOCUMENT_HINT,
+                        "只输出 JSON", "PDF 文档《甲.pdf》第 3 页");
     }
 
     @Test void selectsOnlyUniqueSuppliedIdsAndTruncatesAtCodePointBoundary() {

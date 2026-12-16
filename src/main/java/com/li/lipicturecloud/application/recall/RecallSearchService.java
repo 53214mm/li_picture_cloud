@@ -17,10 +17,14 @@ import static com.li.lipicturecloud.application.recall.PickResult.State.*;
 @Slf4j
 @RequiredArgsConstructor
 public class RecallSearchService {
+    static final String FALLBACK_NOTE = "绫页这次没来得及细看，先按相似度给你最接近的几张";
+    static final String FALLBACK_NOTE_WITH_DOCUMENTS = "绫页这次没来得及细看，先按相似度给你最接近的几条结果";
+
     public record Created(String searchId,String view,long pendingInScope) {}
     public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean hasMore,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor) {}
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean pickUnavailable) {}
     private final RecallScopeResolver scopes;
     private final AssetRepository assets;
     private final RecallIndex index;
@@ -50,29 +54,38 @@ public class RecallSearchService {
         var scope=scopes.resolve(userId);
         var terms=RecallTerms.of(query);
         List<RecallHit> hits;
+        float[] vector;
         try {
-            hits = index.search(scope, embedder.embedAll(List.of(query)).getFirst(), terms, 200);
+            vector = embedder.embedAll(List.of(query)).getFirst();
+            hits = index.search(scope, vector, terms, RecallIndex.MAX_SEGMENTS);
         } catch (RuntimeException unavailable) {
-            debitDay.release(RecallQuota.Kind.SEARCH, userId);
-            log.warn("recall_search_unavailable error={}", unavailable.getClass().getSimpleName());
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "绫页暂时连不上，请稍后再试");
+            throw unavailable(debitDay,userId,unavailable);
         }
         Set<Long> ready=assets.existingReadySegments(hits.stream().map(RecallHit::segmentId).toList());
         Map<Long,Long> versions=new LinkedHashMap<>();
-        for (var hit:hits) if (ready.contains(hit.segmentId())) versions.putIfAbsent(hit.assetId(),hit.segmentId());
-        Map<Long,AssetSegment> segments=assets.findFirstSegments(versions.keySet());
+        for (var hit:hits) {
+            if (ready.contains(hit.segmentId())) versions.putIfAbsent(hit.assetId(),hit.segmentId());
+            if (versions.size() == 200) break;
+        }
+        Map<Long,AssetSegment> segments=assets.findSegmentsByIds(versions.values());
         Map<Long,List<String>> matches=new HashMap<>();
         versions.entrySet().removeIf(e -> {
-            var s=segments.get(e.getKey());
-            if (s==null || s.id()!=e.getValue()) return true;
+            var s=segments.get(e.getValue());
+            if (s==null || s.assetId()!=e.getKey()) return true;
             Set<String> segmentTerms=RecallTerms.of(RecallDocuments.fullText(s.understanding()));
             matches.put(e.getKey(),terms.stream().filter(segmentTerms::contains).limit(3).toList());
             return false;
         });
+        DocumentResults documentResults;
+        try {
+            documentResults = documentResults(scope,vector,terms,hits,versions,ready);
+        } catch (RuntimeException unavailable) {
+            throw unavailable(debitDay,userId,unavailable);
+        }
         var ranked=List.copyOf(versions.keySet());
         long pending=assets.countUnready(userId,scope.spaceIds());
         var search = new RecallSearch(UUID.randomUUID().toString(), userId, query, clock.instant(),
-                intent.join(), ranked, matches, versions, pending);
+                intent.join(), ranked, matches, versions, pending,documentResults.pages(),documentResults.more());
         store.save(search);
         if (search.initialView() == RecallSearch.View.ONE) ensurePick(search);
         else ensureJudge(search);
@@ -141,22 +154,22 @@ public class RecallSearchService {
     private void finishFailure(RecallSearch s,Throwable error) {
         Throwable cause=error instanceof CompletionException ? error.getCause() : error;
         var state=cause instanceof TimeoutException ? TIMED_OUT : FAILED;
-        store.savePick(s.id(), finished(state,List.of(),"绫页这次没来得及细看，先按相似度给你最接近的几张"));
-
+        store.savePick(s.id(), finished(state, List.of(), FALLBACK_NOTE));
     }
 
     private PickResult pick(RecallSearch s) {
         List<Long> top=s.rankedAssetIds().stream().limit(20).toList();
         var visible=visibility.load(s,scopes.resolve(s.userId()),top);
-        var segments=assets.findFirstSegments(visible.assets().keySet());
+        var segments=assets.findSegmentsByIds(visible.assets().keySet().stream().map(s.segmentOf()::get).toList());
         List<PickModel.Candidate> candidates=new ArrayList<>();
         Map<Integer,Integer> originalNumbers=new HashMap<>();
         for (int i=0;i<top.size();i++) {
             var asset=visible.assets().get(top.get(i));
-            var segment=segments.get(top.get(i));
-            if(asset==null || segment==null || segment.id()!=s.segmentOf().get(top.get(i))) continue;
+            var segment=segments.get(s.segmentOf().get(top.get(i)));
+            if(asset==null || segment==null || segment.assetId()!=asset.id()) continue;
             int number=candidates.size()+1;
-            candidates.add(new PickModel.Candidate(number,asset.capturedAt(),segment.understanding()));
+            candidates.add(new PickModel.Candidate(number, asset.capturedAt(),
+                    RecallVisibility.candidate(s, visible, asset, segment), asset.kind() == AssetKind.PDF));
             originalNumbers.put(number,i+1);
         }
         if(candidates.isEmpty()) return finished(DONE,List.of(),"没有找到");
@@ -172,7 +185,11 @@ public class RecallSearchService {
                 CostSource.PLATFORM,new ModelUsageSnapshot(result.inputTokens(),result.outputTokens(),null,null));
         var picks=result.picks().stream().filter(p -> originalNumbers.containsKey(p.number()))
                 .map(p -> new PickModel.Pick(originalNumbers.get(p.number()),p.reason())).limit(3).toList();
-        return finished(DONE,picks,result.note());
+        String note = result.note();
+        if (candidates.stream().anyMatch(PickModel.Candidate::document)) {
+            note = picks.isEmpty() ? "没有找到" : null;
+        }
+        return finished(DONE, picks, note);
     }
 
     private PickResult finished(PickResult.State state, List<PickModel.Pick> picks, String note) {
@@ -198,7 +215,7 @@ public class RecallSearchService {
         ensurePick(s);
         var pickResult = store.findPick(id).orElse(new PickResult(RUNNING, List.of(), null, s.createdAt()));
         if(pickResult.state()==RUNNING && clock.instant().isBefore(pickResult.updatedAt().plus(timeout).plusSeconds(1))) {
-            return new Results(List.of(),0,null,false,pending,null,null,null);
+            return new Results(List.of(),0,null,false,pending,null,null,null,false);
         }
         boolean fallback=pickResult.state()!=DONE;
         List<Long> ranked=s.rankedAssetIds();
@@ -206,7 +223,11 @@ public class RecallSearchService {
         boolean changed=ranked.stream().limit(20).anyMatch(a -> !visible.assets().containsKey(a));
         Map<Long,String> chosen=new LinkedHashMap<>();
         if(fallback) {
-            ranked.stream().filter(visible.assets()::containsKey).limit(3).forEach(a -> chosen.put(a,literal(s,a)));
+            // 仅用最佳页的字面命中决定 PDF 是否参与兜底，页码和依据仍取自本次会话。
+            ranked.stream().filter(visible.assets()::containsKey)
+                    .filter(idToShow -> visible.assets().get(idToShow).kind() == AssetKind.IMAGE
+                            || !s.hitTerms().getOrDefault(idToShow, List.of()).isEmpty())
+                    .limit(3).forEach(idToShow -> chosen.put(idToShow,literal(s,idToShow)));
         } else {
             for(var pick:pickResult.picks()) {
                 if(pick.number()<1 || pick.number()>Math.min(20,ranked.size())) continue;
@@ -214,10 +235,17 @@ public class RecallSearchService {
                 if(visible.assets().containsKey(a)) chosen.put(a,changed?literal(s,a):pick.reason());
             }
         }
-        var items = chosen.entrySet().stream().map(e -> item(visible, e.getKey(), e.getValue())).toList();
+        var currentPages = readyPages(s,chosen.keySet());
+        var items = chosen.entrySet().stream().map(e -> item(s,currentPages,visible, e.getKey(), e.getValue())).toList();
         String note=changed?(items.isEmpty()?"没有找到":null):pickResult.note();
-        if(fallback && note==null) note="绫页这次没来得及细看，先按相似度给你最接近的几张";
-        return new Results(items,items.size(),items.size(),true,pending,note,null,null);
+        boolean unavailableWithoutItems = fallback && items.isEmpty();
+        if (unavailableWithoutItems) {
+            note = "绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试";
+        } else if (fallback) {
+            boolean hasDocument = items.stream().anyMatch(item -> "PDF".equals(item.kind()));
+            note = hasDocument ? FALLBACK_NOTE_WITH_DOCUMENTS : FALLBACK_NOTE;
+        }
+        return new Results(items,items.size(),items.size(),true,pending,note,null,null,unavailableWithoutItems);
     }
 
     private String literal(RecallSearch s,long a) {
@@ -241,6 +269,7 @@ public class RecallSearchService {
             var batch = ranked.subList(i, Math.min(ranked.size(), i + config.judgeBatchSize()));
             if (!visible.assets().keySet().containsAll(batch)) hideReason.addAll(batch);
         }
+        var currentPages = readyPages(s,visible.assets().keySet());
         int start = Math.clamp(cursor, 0, matches.size());
         int next = start;
         int shown = 0;
@@ -253,7 +282,7 @@ public class RecallSearchService {
             if (i < start) {
                 shown++;
             } else if (items.size() < config.manyPageSize()) {
-                items.add(item(visible, match.assetId(), hideReason.contains(match.assetId()) ? "" : match.reason()));
+                items.add(item(s,currentPages,visible, match.assetId(), hideReason.contains(match.assetId()) ? "" : match.reason()));
                 shown++;
                 next = i + 1;
             }
@@ -263,15 +292,71 @@ public class RecallSearchService {
         Integer total = state == JudgeProgress.State.DONE ? visibleCount : null;
         String note = state == JudgeProgress.State.FAILED ? "绫页有一部分没看完，先给你看已经找到的"
                 : done && visibleCount == 0 ? "没有找到" : null;
-        return new Results(items, shown, total, done, pending, note, !done || shown < visibleCount, next);
+        return new Results(items, shown, total, done, pending, note, !done || shown < visibleCount, next, false);
     }
 
-    private RecallResultItem item(RecallVisibility.Visible visible, long id, String reason) {
+    private Set<Long> readyPages(RecallSearch s,Collection<Long> ids) {
+        var pageIds=ids.stream().flatMap(id -> s.pagesOf().getOrDefault(id,List.of()).stream())
+                .map(RecallSearch.PageRef::segmentId).toList();
+        return pageIds.isEmpty() ? Set.of() : assets.existingReadySegments(pageIds);
+    }
+
+    private RecallResultItem item(RecallSearch s,Set<Long> ready,RecallVisibility.Visible visible, long id, String reason) {
         var asset = visible.assets().get(id);
+        if (asset.kind()==AssetKind.PDF) {
+            var pages=s.pagesOf().getOrDefault(id,List.of()).stream().filter(p -> ready.contains(p.segmentId()))
+                    .map(p -> new RecallResultItem.PageHit(p.pageNo(),p.evidence())).toList();
+            return new RecallResultItem(id,asset.origin().name(),null,null,null,null,asset.capturedAt(),
+                    visible.documents().get(asset.documentId()).getName(),reason,"PDF",asset.documentId(),pages,s.morePagesOf().getOrDefault(id,0));
+        }
         var picture = visible.pictures().get(asset.pictureId());
         String thumbnail = picture == null ? null : picture.getThumbnailUrl();
         if (picture != null && (thumbnail == null || thumbnail.isBlank())) thumbnail = picture.getUrl();
         return new RecallResultItem(id, asset.origin().name(), asset.pictureId(), thumbnail, asset.width(), asset.height(),
-                asset.capturedAt(), picture == null ? asset.fileName() : picture.getName(), reason);
+                asset.capturedAt(), picture == null ? asset.fileName() : picture.getName(), reason,"IMAGE",null,List.of(),0);
+    }
+
+    private BusinessException unavailable(RecallQuota debitDay, long userId, RuntimeException cause) {
+        debitDay.release(RecallQuota.Kind.SEARCH, userId);
+        log.warn("recall_search_unavailable error={}",cause.getClass().getSimpleName());
+        return new BusinessException(ErrorCode.OPERATION_ERROR,"绫页暂时连不上，请稍后再试");
+    }
+
+    private record DocumentResults(Map<Long,List<RecallSearch.PageRef>> pages, Map<Long,Integer> more) {}
+
+    private DocumentResults documentResults(RecallScope scope, float[] vector, Set<String> terms, List<RecallHit> hits,
+                                            Map<Long,Long> bestSegments, Set<Long> ready) {
+        Set<Long> pdfs = assets.findByIds(bestSegments.keySet()).stream().filter(asset -> asset.kind()==AssetKind.PDF)
+                .map(Asset::id).collect(java.util.stream.Collectors.toSet());
+        Map<Long,List<RecallHit>> groups = hits.stream().filter(h -> pdfs.contains(h.assetId()) && ready.contains(h.segmentId()))
+                .collect(java.util.stream.Collectors.groupingBy(RecallHit::assetId));
+        Set<Long> truncated = groups.entrySet().stream()
+                .filter(e -> e.getValue().size() == RecallIndex.SEGMENTS_PER_ASSET || hits.size() == RecallIndex.MAX_SEGMENTS)
+                .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet());
+        if (!truncated.isEmpty()) {
+            var allHits = index.documentPageScores(scope,vector,terms,truncated);
+            var current = assets.existingReadySegments(allHits.stream().map(RecallHit::segmentId).toList());
+            var allGroups = allHits.stream().filter(h -> current.contains(h.segmentId()))
+                    .collect(java.util.stream.Collectors.groupingBy(RecallHit::assetId));
+            for (long id : truncated) {
+                var complete = allGroups.getOrDefault(id,List.of());
+                if (!complete.isEmpty() && complete.getFirst().segmentId() == bestSegments.get(id)) groups.put(id,complete);
+            }
+        }
+        Map<Long,Integer> more = new HashMap<>();
+        Map<Long,List<RecallHit>> shown = new HashMap<>();
+        groups.forEach((id, group) -> {
+            var eligible=PdfPageHits.eligible(group);
+            more.put(id,Math.max(0,eligible.size()-PdfPageHits.MAX_PAGES));
+            shown.put(id,eligible.stream().limit(PdfPageHits.MAX_PAGES).toList());
+        });
+        var segments = assets.findSegmentsByIds(shown.values().stream().flatMap(List::stream).map(RecallHit::segmentId).toList());
+        Map<Long,List<RecallSearch.PageRef>> pages = new HashMap<>();
+        shown.forEach((id, selected) -> pages.put(id,selected.stream().map(h -> segments.get(h.segmentId()))
+                .filter(s -> s != null && s.assetId()==id)
+                .map(s -> new RecallSearch.PageRef(s.id(),s.pageNo(),
+                        PageEvidence.of(s.understanding().text(),s.understanding().summary(),terms)))
+                .sorted(Comparator.comparingInt(RecallSearch.PageRef::pageNo)).toList()));
+        return new DocumentResults(pages,more);
     }
 }

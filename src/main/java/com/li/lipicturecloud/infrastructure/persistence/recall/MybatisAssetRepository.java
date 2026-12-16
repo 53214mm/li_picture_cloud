@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
@@ -54,6 +55,12 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    public Optional<Asset> findByDocumentId(long documentId) {
+        return Optional.ofNullable(assets.selectOne(new QueryWrapper<AssetEntity>().eq("documentId", documentId)))
+                .map(this::asset);
+    }
+
+    @Override
     public List<Asset> findByIds(Collection<Long> ids) {
         return ids.isEmpty() ? List.of() : assets.selectByIds(ids).stream().map(this::asset).toList();
     }
@@ -64,6 +71,21 @@ public class MybatisAssetRepository implements AssetRepository {
         return assets.selectList(new QueryWrapper<AssetEntity>().select("pictureId", "status")
                         .in("pictureId", pictureIds)).stream()
                 .collect(Collectors.toMap(AssetEntity::getPictureId, row -> AssetStatus.valueOf(row.getStatus())));
+    }
+
+    @Override
+    public Map<Long, AssetStatus> statusByDocumentIds(Collection<Long> documentIds) {
+        if (documentIds.isEmpty()) return Map.of();
+        return assets.selectList(new QueryWrapper<AssetEntity>().select("documentId", "status")
+                        .in("documentId", documentIds)).stream()
+                .collect(Collectors.toMap(AssetEntity::getDocumentId, row -> AssetStatus.valueOf(row.getStatus())));
+    }
+
+    @Override
+    public Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> documentIds) {
+        if (documentIds.isEmpty()) return Map.of();
+        return segments.countReadyPages(documentIds).stream().collect(Collectors.toMap(
+                AssetSegmentMapper.ReadyPageCount::documentId, AssetSegmentMapper.ReadyPageCount::readyPages));
     }
 
     @Override
@@ -83,8 +105,8 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
-    public List<Long> findDue(Instant now, int limit) {
-        return ids(new QueryWrapper<AssetEntity>().eq("status", "PENDING").le("nextAttemptAt", Date.from(now))
+    public List<Long> findDue(Instant now, int limit, AssetKind kind) {
+        return ids(new QueryWrapper<AssetEntity>().eq("kind", kind.name()).eq("status", "PENDING").le("nextAttemptAt", Date.from(now))
                 .orderByAsc("nextAttemptAt", "id"), limit);
     }
 
@@ -108,14 +130,14 @@ public class MybatisAssetRepository implements AssetRepository {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<SegmentWrite> replaceSegmentIfClaimed(long assetId, String token, Understanding u,
                                                          String model, String promptVersion) {
-        if (assets.selectOne(new QueryWrapper<AssetEntity>().select("id").eq("id", assetId)
-                .eq("status", "PROCESSING").eq("claimToken", token).last("FOR UPDATE")) == null) {
-            return Optional.empty();
-        }
-        List<Long> removed = deleteSegments(assetId);
+        return replaceSegmentsIfClaimed(assetId, token, List.of(new SegmentDraft(1, u, model, promptVersion)))
+                .map(write -> new SegmentWrite(write.segmentIds().getFirst(), write.replacedSegmentIds()));
+    }
+
+    private AssetSegmentEntity row(long assetId, int pageNo, Understanding u, String model, String promptVersion) {
         AssetSegmentEntity row = new AssetSegmentEntity();
         row.setAssetId(assetId);
-        row.setPageNo(1);
+        row.setPageNo(pageNo);
         row.setOcrText(u.text());
         row.setApp(u.app());
         row.setVisual(u.visual());
@@ -127,8 +149,7 @@ public class MybatisAssetRepository implements AssetRepository {
         }
         row.setModel(model);
         row.setPromptVersion(promptVersion);
-        segments.insert(row);
-        return Optional.of(new SegmentWrite(row.getId(), removed));
+        return row;
     }
 
     private List<Long> deleteSegments(long id) {
@@ -143,14 +164,6 @@ public class MybatisAssetRepository implements AssetRepository {
     public Optional<AssetSegment> findSegment(long assetId, int pageNo) {
         return Optional.ofNullable(segments.selectOne(new QueryWrapper<AssetSegmentEntity>()
                 .eq("assetId", assetId).eq("pageNo", pageNo))).map(this::segment);
-    }
-
-    @Override
-    public Map<Long, AssetSegment> findFirstSegments(Collection<Long> assetIds) {
-        if (assetIds.isEmpty()) return Map.of();
-        return segments.selectList(new QueryWrapper<AssetSegmentEntity>().eq("pageNo", 1)
-                .in("assetId", assetIds)).stream().map(this::segment)
-                .collect(Collectors.toMap(AssetSegment::assetId, Function.identity()));
     }
 
     private UpdateWrapper<AssetEntity> transition(String status) {
@@ -174,6 +187,12 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    public boolean deferForQuota(long id, String token, Instant nextAttemptAt) {
+        return assets.update(null, claimed(id, token, "PENDING").set("failCode", "QUOTA")
+                .set("nextAttemptAt", Date.from(nextAttemptAt)).setSql("attempts = attempts - 1")) == 1;
+    }
+
+    @Override
     public boolean markFailed(long id, String token, String failCode) {
         return assets.update(null, claimed(id, token, "FAILED").set("failCode", failCode)) == 1;
     }
@@ -192,6 +211,11 @@ public class MybatisAssetRepository implements AssetRepository {
     @Override
     public void markDeletingByPicture(long pictureId) {
         assets.update(null, transition("DELETING").eq("pictureId", pictureId));
+    }
+
+    @Override
+    public void markDeletingByDocument(long documentId) {
+        assets.update(null, transition("DELETING").eq("documentId", documentId));
     }
 
     @Override
@@ -245,7 +269,7 @@ public class MybatisAssetRepository implements AssetRepository {
                 row.getFileName(), row.getCapturedAt().toInstant(), row.getWidth(), row.getHeight(),
                 AssetStatus.valueOf(row.getStatus()), row.getFailCode(), row.getAttempts(),
                 row.getNextAttemptAt().toInstant(), row.getLeaseUntil() == null ? null : row.getLeaseUntil().toInstant(),
-                row.getClaimToken() == null ? null : row.getClaimToken().stripTrailing());
+                row.getClaimToken() == null ? null : row.getClaimToken().stripTrailing(), row.getDocumentId());
     }
 
     private AssetSegment segment(AssetSegmentEntity row) {
@@ -258,5 +282,42 @@ public class MybatisAssetRepository implements AssetRepository {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Invalid stored keywords", e);
         }
+    }
+
+    @Override
+    public long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt) {
+        long id = IdWorker.getId();
+        assets.insertDocument(id, ownerUserId, spaceId, documentId, fileName, capturedAt, clock.instant());
+        return id;
+    }
+
+    @Override
+    public boolean extendLease(long id, String token, Instant until) {
+        return assets.update(null, new UpdateWrapper<AssetEntity>().set("leaseUntil", Date.from(until))
+                .eq("id", id).eq("status", "PROCESSING").eq("claimToken", token)) == 1;
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Optional<SegmentsWrite> replaceSegmentsIfClaimed(long assetId, String token, List<SegmentDraft> drafts) {
+        if (assets.selectOne(new QueryWrapper<AssetEntity>().select("id").eq("id", assetId)
+                .eq("status", "PROCESSING").eq("claimToken", token).last("FOR UPDATE")) == null) {
+            return Optional.empty();
+        }
+        List<Long> removed = deleteSegments(assetId);
+        List<Long> ids = new ArrayList<>(drafts.size());
+        for (SegmentDraft d : drafts) {
+            AssetSegmentEntity row = row(assetId, d.pageNo(), d.understanding(), d.model(), d.promptVersion());
+            segments.insert(row);
+            ids.add(row.getId());
+        }
+        return Optional.of(new SegmentsWrite(List.copyOf(ids), removed));
+    }
+
+    @Override
+    public Map<Long, AssetSegment> findSegmentsByIds(Collection<Long> segmentIds) {
+        if (segmentIds.isEmpty()) return Map.of();
+        return segments.selectByIds(segmentIds).stream().map(this::segment)
+                .collect(Collectors.toMap(AssetSegment::id, Function.identity()));
     }
 }

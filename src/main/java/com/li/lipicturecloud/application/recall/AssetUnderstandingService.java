@@ -27,7 +27,7 @@ public class AssetUnderstandingService {
 
     public void process(long id, String token) {
         Asset a = assets.findById(id).orElse(null);
-        if (a == null || a.status() != AssetStatus.PROCESSING || !token.equals(a.claimToken())) return;
+        if (a == null || a.kind() != AssetKind.IMAGE || a.status() != AssetStatus.PROCESSING || !token.equals(a.claimToken())) return;
         byte[] jpeg;
         try {
             if (!quota.tryAcquire(RecallQuota.Kind.UNDERSTAND, a.ownerUserId())) {

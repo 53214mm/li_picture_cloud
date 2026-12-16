@@ -106,6 +106,7 @@ async function compileFixture(path, overrides = {}, routeId = spaceId) {
       'vue-router': boundaryUrl,
       '@/components/ShareModal.vue': shareStubUrl,
       '@/components/ImageEditModal.vue': stubUrl,
+      '@/components/space/SpaceDocumentPanel.vue': stubUrl,
       '@/components/space/SpaceMemberPanel.vue': stubUrl
     }
     if (path === detailPath) aliases['@/components/PictureList.vue'] = await compile('components/PictureList.vue')

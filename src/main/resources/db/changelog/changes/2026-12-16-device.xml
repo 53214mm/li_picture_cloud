@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261216-01" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><tableExists tableName="device"/></not>
+        </preConditions>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE TABLE device (
+    id BIGINT PRIMARY KEY,
+    userId BIGINT NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    tokenHash CHAR(64) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    lastSeenAt TIMESTAMP NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revokedAt TIMESTAMP NULL,
+    CONSTRAINT uk_device_token UNIQUE (tokenHash),
+    CONSTRAINT ck_device_status CHECK (status IN ('ACTIVE', 'REVOKED'))
+);
+CREATE INDEX idx_device_user ON device (userId, status);
+        ]]></sql>
+        <rollback><dropTable tableName="device"/></rollback>
+    </changeSet>
+    <changeSet id="20261216-02" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><tableExists tableName="asset_source"/></not>
+        </preConditions>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE TABLE asset_source (
+    id BIGINT PRIMARY KEY,
+    userId BIGINT NOT NULL,
+    deviceId BIGINT NOT NULL,
+    folderPath VARCHAR(512) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    activeKey BIGINT NULL,
+    fileCountHint INT NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updateTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revokedAt TIMESTAMP NULL,
+    CONSTRAINT uk_asset_source_active UNIQUE (activeKey),
+    CONSTRAINT ck_asset_source_status CHECK (status IN ('ACTIVE', 'PAUSED', 'UNAVAILABLE', 'REVOKED'))
+);
+CREATE INDEX idx_asset_source_device ON asset_source (deviceId, status);
+        ]]></sql>
+        <rollback><dropTable tableName="asset_source"/></rollback>
+    </changeSet>
+</databaseChangeLog>

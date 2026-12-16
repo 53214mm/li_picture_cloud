@@ -67,7 +67,9 @@ export function createRecallSearchController({ api, timer = globalThis, interval
       part.note = result.note || ''
       if (view === 'one') {
         part.items = result.items || []
-        part.phase = result.done ? (part.items.length ? 'done' : 'empty') : 'loading'
+        if (!result.done) part.phase = 'loading'
+        else if (part.items.length) part.phase = 'done'
+        else part.phase = result.pickUnavailable ? 'inconclusive' : 'empty'
       } else {
         const continuing = cursor > 0
         appendPage(result)

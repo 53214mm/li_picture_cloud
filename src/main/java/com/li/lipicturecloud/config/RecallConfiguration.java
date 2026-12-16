@@ -62,6 +62,26 @@ public class RecallConfiguration {
         @Bean RecallQuota recallQuota(StringRedisTemplate redis,Clock clock,RecallProperties p) {
             return new RedisRecallQuota(redis,clock,p.dailyUnderstandLimit(),p.dailySearchLimit());
         }
+        @Bean DocumentPages documentPages(com.li.lipicturecloud.mapper.DocumentMapper mapper,
+                com.li.lipicturecloud.application.document.DocumentFiles files,
+                com.li.lipicturecloud.infrastructure.document.PdfPageReader reader) {
+            return (asset, sink) -> {
+                var doc = mapper.selectById(asset.documentId());
+                if (doc == null || !java.util.Objects.equals(doc.getSpaceId(), asset.spaceId())) throw new RecallImageSource.GoneException();
+                var file = files.download(doc);
+                try { return reader.read(file, sink); }
+                finally {
+                    try { java.nio.file.Files.deleteIfExists(file); }
+                    catch (java.io.IOException e) { org.slf4j.LoggerFactory.getLogger(RecallConfiguration.class)
+                            .warn("pdf_temp_cleanup_failed assetId={} error={}",asset.id(),e.getClass().getSimpleName()); }
+                }
+            };
+        }
+        @Bean DocumentUnderstandingService documentUnderstandingService(AssetRepository assets,DocumentPages pages,
+                UnderstandingModel model,RecallEmbedder embedder,RecallIndex index,RecallQuota quota,
+                ModelUsageService usage,Clock clock,RecallProperties p) {
+            return new DocumentUnderstandingService(assets,pages,model,embedder,index,quota,usage,clock,p.understandModel(),Thread::sleep);
+        }
         @Bean AssetUnderstandingService assetUnderstandingService(AssetRepository assets,RecallImageSource images,
                 UnderstandingModel model,RecallEmbedder embedder,RecallIndex index,RecallQuota quota,
                 ModelUsageService usage, Clock clock,RecallProperties p) {
@@ -99,8 +119,8 @@ public class RecallConfiguration {
             return new java.util.concurrent.ThreadPoolExecutor(size,size,0,java.util.concurrent.TimeUnit.SECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(capacity),Thread.ofPlatform().name(prefix,1).factory());
         }
-        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures) {
-            return new RecallVisibility(assets, pictures);
+        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures, com.li.lipicturecloud.mapper.DocumentMapper documents) {
+            return new RecallVisibility(assets, pictures, documents);
         }
         @Bean RecallJudgeRunner recallRunner(RecallVisibility visibility, RecallScopeResolver scopes, JudgeModel judge,
                 RecallSearchStore store, ModelUsageService usage, Clock clock, RecallProperties config,
@@ -119,7 +139,7 @@ public class RecallConfiguration {
         @Bean RecallAssets recallAssets(AssetRepository assets,RecallIndex index,RecallWorker worker,Clock clock) {
             return new DefaultRecallAssets(assets,index,worker,clock);
         }
-        @Bean RecallWorker recallWorker(AssetRepository assets,AssetUnderstandingService service,RecallIndex index,
-                Clock clock,RecallProperties p) { return new RecallWorker(assets,service,index,clock,p.workers()); }
+        @Bean RecallWorker recallWorker(AssetRepository assets,AssetUnderstandingService service,DocumentUnderstandingService documents,RecallIndex index,
+                Clock clock,RecallProperties p) { return new RecallWorker(assets,service,documents,index,clock,p.workers()); }
     }
 }

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- 需求022：PDF 存储表（仓库 D-13：新素材类型 = 新存储表 + asset.kind）。物理删除。 -->
+    <changeSet id="20261211-01" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><tableExists tableName="document"/></not>
+        </preConditions>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE TABLE document (
+    id BIGINT PRIMARY KEY,
+    spaceId BIGINT NOT NULL,
+    userId BIGINT NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    fileSize BIGINT NOT NULL,
+    pageCount INT NOT NULL,
+    cosKey VARCHAR(512) NOT NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updateTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_document_space_time ON document (spaceId, createTime);
+        ]]></sql>
+        <rollback><dropTable tableName="document"/></rollback>
+    </changeSet>
+    <changeSet id="20261211-02" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><columnExists tableName="asset" columnName="documentId"/></not>
+        </preConditions>
+        <addColumn tableName="asset">
+            <column name="documentId" type="BIGINT"><constraints nullable="true"/></column>
+        </addColumn>
+        <addUniqueConstraint tableName="asset" columnNames="documentId" constraintName="uk_asset_document"/>
+    </changeSet>
+    <!-- MySQL DDL 单独提交。首次更新在两条 DDL 间中断时，单独补齐索引或唯一约束。 -->
+    <changeSet id="20261211-03" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <sqlCheck expectedResult="0">SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='document' AND index_name='idx_document_space_time'</sqlCheck>
+        </preConditions>
+        <createIndex tableName="document" indexName="idx_document_space_time">
+            <column name="spaceId"/><column name="createTime"/>
+        </createIndex>
+    </changeSet>
+    <changeSet id="20261211-04" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <sqlCheck expectedResult="0">SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='asset' AND index_name='uk_asset_document' AND non_unique=0</sqlCheck>
+        </preConditions>
+        <addUniqueConstraint tableName="asset" columnNames="documentId" constraintName="uk_asset_document"/>
+    </changeSet>
+</databaseChangeLog>

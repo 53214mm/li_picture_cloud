@@ -21,7 +21,7 @@
       <p v-if="state.phase === 'error'" role="alert">{{ state.errorText }}</p>
       <p v-else-if="state.view === 'many' && !part.done">绫页还在找…</p>
       <p v-else-if="state.phase === 'searching'">绫页正在找…</p>
-      <p v-if="state.view === 'many'">{{ countText({ shown: part.items.length, total: part.total }) }}</p>
+      <p v-if="state.view === 'many' && countLabel">{{ countLabel }}</p>
       <h2 v-if="part.phase === 'empty'">没有找到</h2>
       <p v-if="part.note && !(part.phase === 'empty' && part.note === '没有找到')">{{ part.note }}</p>
       <div v-for="batch in batches" :key="batch.batch" class="recall-batch">
@@ -30,7 +30,24 @@
           <h2 v-if="group.label">{{ group.label }}</h2>
           <div class="results">
             <article v-for="item in group.items" :key="item.assetId" class="result">
-              <component :is="item.pictureId ? RouterLink : 'div'"
+              <template v-if="item.kind === 'PDF'">
+                <div class="result-head">
+                  <div>
+                    <small>PDF 文档</small>
+                    <h2>{{ item.fileName }}</h2>
+                  </div>
+                  <RouterLink v-if="primaryPageLink(item)" :to="primaryPageLink(item)" class="btn btn-outline btn-sm"
+                              :aria-label="`查看《${item.fileName}》第 ${item.pages[0].pageNo} 页`">查看</RouterLink>
+                </div>
+                <ul class="pdf-pages">
+                  <li v-for="page in item.pages" :key="page.pageNo">
+                    <RouterLink :to="pageLink(item.documentId,page.pageNo)">第 {{ page.pageNo }} 页</RouterLink>
+                    <q>{{ page.evidence }}</q>
+                  </li>
+                </ul>
+                <small v-if="item.morePages">另有 {{ item.morePages }} 页也出现了这些词</small>
+              </template>
+              <component v-else :is="item.pictureId ? RouterLink : 'div'"
                          v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
                 <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
                      :style="{ aspectRatio: item.width > 0 && item.height > 0 ? item.width + '/' + item.height : 'auto' }" />
@@ -53,6 +70,7 @@ import { RouterLink } from 'vue-router'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
 import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
+import { pageLink, primaryPageLink } from '@/utils/documentPage'
 import { formatDate } from '@/utils/date'
 
 const query = ref('')
@@ -60,6 +78,11 @@ const input = ref(null)
 const tabs = [{ value: 'one', label: '找一张' }, { value: 'many', label: '看同类' }]
 const { state, search, switchView, loadMore, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
 const part = computed(() => state.view === 'many' ? state.many : state.one)
+const countLabel = computed(() => countText({
+  shown: part.value.items.length,
+  total: part.value.total,
+  items: part.value.items
+}))
 const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(part.value.items)
   : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: part.value.items }] }])
 function submit() { if (query.value.trim()) search(query.value.trim()) }
@@ -80,5 +103,10 @@ onBeforeUnmount(dispose)
 .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.2rem; margin-top: 1.5rem; }
 .result { padding: 1rem; border: 1px solid #a5aab266; border-radius: .75rem; overflow-wrap: anywhere; }
 .result h2 { font-size: 1.1rem; }
+.result-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
+.result-head > div { min-width: 0; }
+.result-head .btn { flex: none; }
 .result img { width: 100%; max-height: 22rem; object-fit: contain; }
+.pdf-pages { padding-inline-start: 1.2rem; }
+.pdf-pages q { display: block; margin: .3rem 0 .8rem; }
 </style>

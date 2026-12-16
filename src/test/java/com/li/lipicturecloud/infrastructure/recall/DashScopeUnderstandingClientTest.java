@@ -71,6 +71,44 @@ class DashScopeUnderstandingClientTest {
         assertThat(client.understand(new byte[]{1}).understanding().keywords()).containsExactly("云","图","字");
     }
 
+    @Test void pdfPagePreservesRawLineBreaksInQuotedText() throws Exception {
+        String text = "第一行\r\n引号\"与反斜杠\\\n最后一行";
+        String content = "{\n  \"text\": " + json.writeValueAsString(text)
+                .replace("\\r", "\r").replace("\\n", "\n") + "\n}";
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response(content), MediaType.APPLICATION_JSON));
+        var result = client.understandPdfPage(new byte[]{1});
+        assertThat(result.understanding().text()).isEqualTo(text);
+        assertThat(result.outputTokens()).isEqualTo(15);
+        server.verify();
+    }
+
+    @Test void pdfPageRecognizesEscapeIntroducerFollowedByActualLineEnding() throws Exception {
+        String content = "{\"text\":\"一\\\n二\\\r\n三\\\r四\"}";
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response(content), MediaType.APPLICATION_JSON));
+        assertThat(client.understandPdfPage(new byte[]{1}).understanding().text()).isEqualTo("一\n二\r\n三\r四");
+    }
+
+    @Test void imageStillRejectsRawNewlineInsideString() throws Exception {
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response("{\"text\":\"一\n二\"}"), MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> client.understand(new byte[]{1})).hasMessage("PARSE_ERROR");
+    }
+
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "{\"text\":\"一\t二\"}", "{\"text\":\"一\n二\",}", "{\"text\":\"\\q\"}" })
+    @ParameterizedTest void pdfPageStillRejectsOtherMalformedJson(String content) throws Exception {
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response(content), MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> client.understandPdfPage(new byte[]{1})).hasMessage("PARSE_ERROR");
+    }
+
+    @Test void parseErrorRetainsReportedOutputTokens() throws Exception {
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response("{"),MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> client.understand(new byte[]{1}))
+                .isInstanceOfSatisfying(UnderstandingModel.RetryableException.class, e -> {
+                    assertThat(e.code()).isEqualTo("PARSE_ERROR");
+                    assertThat(e.outputTokens()).isEqualTo(15);
+                });
+    }
+
     @Test void invalidContentCanBeRetried() throws Exception {
         server.expect(requestTo(endpoint)).andRespond(withSuccess(response("invalid"),MediaType.APPLICATION_JSON));
         assertThatThrownBy(() -> client.understand(new byte[]{1})).isInstanceOf(UnderstandingModel.RetryableException.class)

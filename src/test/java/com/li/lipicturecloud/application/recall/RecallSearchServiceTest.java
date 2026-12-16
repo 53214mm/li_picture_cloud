@@ -6,6 +6,7 @@ import com.li.lipicturecloud.infrastructure.recall.InMemoryRecallIndex;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.li.lipicturecloud.model.entity.Picture;
 import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -28,6 +29,7 @@ class RecallSearchServiceTest {
     final Understanding u=new Understanding("晶石报错","IDE","蓝色","错误",List.of());
     final Instant now=Instant.parse("2030-12-01T00:00:00Z");
     final InMemoryRecallIndex index=new InMemoryRecallIndex();
+    final com.li.lipicturecloud.mapper.DocumentMapper documents=mock(com.li.lipicturecloud.mapper.DocumentMapper.class);
     final PictureMapper pictures=mock(PictureMapper.class);
     final Map<Long,Picture> files=new HashMap<>();
     final PickModel picker=mock(PickModel.class);
@@ -42,7 +44,7 @@ class RecallSearchServiceTest {
     Executor intentExecutor = Runnable::run;
 
     RecallSearchService service(Executor executor,Duration timeout) {
-        return new RecallSearchService(user -> new RecallScope(user,user==99?spaces.get():List.of(6L)),assets,index,new RecallVisibility(assets,pictures),quota,
+        return new RecallSearchService(user -> new RecallScope(user,user==99?spaces.get():List.of(6L)),assets,index,new RecallVisibility(assets,pictures,documents),quota,
                 texts -> List.of(v),picker,store,mock(ModelUsageService.class),Clock.fixed(now,ZoneOffset.UTC),executor,timeout,"flash",classifier,judge,intentExecutor,Runnable::run,config);
     }
 
@@ -94,7 +96,7 @@ class RecallSearchServiceTest {
             when(unavailableIndex.search(any(), any(), any(), anyInt())).thenThrow(new IllegalStateException());
         }
         service = new RecallSearchService(user -> new RecallScope(user, spaces.get()), assets, unavailableIndex,
-                new RecallVisibility(assets,pictures), quota, embedding, picker, store, mock(ModelUsageService.class),
+                new RecallVisibility(assets,pictures,documents), quota, embedding, picker, store, mock(ModelUsageService.class),
                 Clock.fixed(now, ZoneOffset.UTC), Runnable::run, Duration.ofSeconds(1), "flash",classifier,judge,intentExecutor,Runnable::run,config);
 
         assertThatThrownBy(() -> service.create(99, "蓝色"))
@@ -148,7 +150,9 @@ class RecallSearchServiceTest {
         when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
         var s=service.create(99,"晶石");
         assertThat(store.findPick(s.searchId()).orElseThrow().state()).isEqualTo(PickResult.State.FAILED);
-        assertThat(service.get(99,s.searchId(),"one").items().getFirst().reason()).contains("晶石");
+        var result = service.get(99, s.searchId(), "one");
+        assertThat(result.items().getFirst().reason()).contains("晶石");
+        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，先按相似度给你最接近的几张");
     }
 
     @Test void queuedPickerTimesOutWithoutBlockingPolling() throws Exception {
@@ -282,5 +286,141 @@ class RecallSearchServiceTest {
         var last=service.get(99,id,"many",second.nextCursor());
         assertThat(last.items()).extracting(RecallResultItem::assetId).containsExactlyElementsOf(ranked.subList(24,26));
         assertThat(second.totalCount()).isEqualTo(25);
+    }
+
+    private List<Long> pdf(int... cluePages) {
+        var doc=new com.li.lipicturecloud.model.entity.Document();
+        doc.setId(7L); doc.setSpaceId(5L); doc.setName("开题报告.pdf");
+        when(documents.selectByIds(anyCollection())).thenReturn(List.of(doc));
+        var id=assets.createDocumentPending(7,5,99,doc.getName(),now);
+        assets.claim(id,"pdf",now,now.plusSeconds(300));
+        var drafts=new ArrayList<AssetRepository.SegmentDraft>();
+        drafts.add(new AssetRepository.SegmentDraft(1,u,"pdfbox","text"));
+        for(int n:cluePages) drafts.add(new AssetRepository.SegmentDraft(n,new Understanding("无关段落。".repeat(100)+"这里写有紫藤折纸调度法","","","",List.of()),"pdfbox","text"));
+        var ids=assets.replaceSegmentsIfClaimed(id,"pdf",drafts).orElseThrow().segmentIds();
+        for(int i=0;i<ids.size();i++) index.upsert(List.of(new IndexedSegment(ids.get(i),id,AssetOrigin.CLOUD,null,5L,now,
+                RecallTerms.of(drafts.get(i).understanding().text()),v,v)));
+        assets.markReady(id,"pdf");
+        return ids;
+    }
+
+    @Test void onlyPdfCandidatesAreMarkedAsDocumentsForPicker() {
+        pdf(4);
+        service.create(99, "紫藤折纸调度法");
+        ArgumentCaptor<List<PickModel.Candidate>> supplied = ArgumentCaptor.captor();
+        verify(picker).pick(eq("紫藤折纸调度法"), supplied.capture());
+        assertThat(supplied.getValue()).extracting(c -> c.understanding().summary(), PickModel.Candidate::document)
+                .containsExactlyInAnyOrder(tuple("PDF 文档《开题报告.pdf》第 4 页", true), tuple("错误", false));
+    }
+
+    @Test void pdfCandidatesNoMatchUsesFixedNote() {
+        pdf(4);
+        when(picker.pick(anyString(), anyList())).thenReturn(new PickModel.Result(List.of(),
+                "没有找到相符的内容，候选图片均为《海岸考察记录》相关的虚构文档页面", "flash", 2, 2));
+
+        var result = service.get(99, service.create(99, "月球背面蓝莓育苗舱编号YK842").searchId(), "one");
+        assertThat(result.items()).isEmpty();
+        assertThat(result.note()).isEqualTo("没有找到");
+    }
+
+    @Test void pdfCandidatesWithPickDropModelNote() {
+        pdf(4);
+        when(picker.pick(anyString(), anyList())).thenReturn(new PickModel.Result(
+                List.of(new PickModel.Pick(1, "原文提到紫藤折纸调度法")), "找到了这张图片", "flash", 2, 2));
+
+        var result = service.get(99, service.create(99, "紫藤折纸调度法").searchId(), "one");
+        assertThat(result.note()).isNull();
+        assertThat(result.items()).singleElement().satisfies(item -> {
+            assertThat(item.kind()).isEqualTo("PDF");
+            assertThat(item.pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
+            assertThat(item.pages().getFirst().evidence()).contains("紫藤折纸调度法");
+            assertThat(item.reason()).isEqualTo("原文提到紫藤折纸调度法");
+        });
+    }
+
+    @Test void bestPageIsReturnedWithOriginalEvidenceAndPickerLabel() {
+        pdf(4);
+        var item=service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one").items().getFirst();
+        assertThat(item.kind()).isEqualTo("PDF");
+        assertThat(item.thumbnailUrl()).isNull();
+        assertThat(item.documentId()).isEqualTo(7L);
+        assertThat(item.pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
+        assertThat(item.pages().getFirst().evidence()).contains("紫藤折纸调度法");
+        verify(picker).pick(anyString(),argThat(c -> {
+            var candidate=c.getFirst().understanding();
+            return candidate.summary().startsWith("PDF 文档《开题报告.pdf》第 4 页")
+                    && candidate.text().substring(0,Math.min(300,candidate.text().length())).contains("紫藤折纸调度法");
+        }));
+    }
+    @Test void bothPagesAreListedAndDocumentVisibilityIsRechecked() {
+        pdf(2,5);
+        var search=service.create(99,"紫藤折纸调度法");
+        assertThat(service.get(99,search.searchId(),"one").items().getFirst().pages())
+                .extracting(RecallResultItem.PageHit::pageNo).containsExactly(2,5);
+        when(documents.selectByIds(anyCollection())).thenReturn(List.of());
+        assertThat(service.get(99,search.searchId(),"one").items()).isEmpty();
+        assertThat(service.get(98,service.create(98,"紫藤折纸调度法").searchId(),"one").items())
+                .noneMatch(item->"PDF".equals(item.kind()));
+    }
+    @Test void imageResultsCarryNoPageNumbers() {
+        var item=service.get(99,service.create(99,"晶石").searchId(),"one").items().getFirst();
+        assertThat(item.kind()).isEqualTo("IMAGE");
+        assertThat(item.pages()).isEmpty();
+        assertThat(item.morePages()).isZero();
+    }
+
+    @Test void countsOtherMatchingPagesBeyondIndexLimit() {
+        pdf(2,3,4,5,6,7,8);
+        var result=service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one");
+        var item=result.items().stream().filter(i -> "PDF".equals(i.kind())).findFirst().orElseThrow();
+        assertThat(item.pages()).hasSize(5);
+        assertThat(item.morePages()).isEqualTo(2);
+    }
+
+    @Test void sixthStrongLiteralPageIsShownEvenWhenFiveSemanticPagesRankHigher() {
+        var segmentIds=pdf(2,3,4,5,6,7);
+        var asset=assets.findByDocumentId(7L).orElseThrow();
+        for(long id:segmentIds) index.upsert(List.of(new IndexedSegment(id,asset.id(),AssetOrigin.CLOUD,null,5L,now,Set.of(),v,v)));
+        var last=segmentIds.getLast();
+        var opposite=new float[]{-1,0};
+        index.upsert(List.of(new IndexedSegment(last,asset.id(),AssetOrigin.CLOUD,null,5L,now,RecallTerms.of("紫藤折纸调度法"),opposite,opposite)));
+        when(picker.pick(anyString(),anyList())).thenReturn(new PickModel.Result(
+                List.of(new PickModel.Pick(1,"匹配"),new PickModel.Pick(2,"匹配")), "提示","flash",1,1));
+        var again=service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one");
+        var item=again.items().stream().filter(i -> "PDF".equals(i.kind())).findFirst().orElseThrow();
+        assertThat(item.pages()).extracting(RecallResultItem.PageHit::pageNo).contains(7);
+        assertThat(item.morePages()).isZero();
+    }
+
+    @Test void failedPickerStillShowsLiterallyMatchedPdfPages() {
+        pdf(4);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
+        var result = service.get(99, service.create(99, "紫藤折纸调度法").searchId(), "one");
+        var pdf = result.items().stream().filter(item -> "PDF".equals(item.kind())).toList();
+        assertThat(pdf).hasSize(1);
+        assertThat(pdf.getFirst().documentId()).isEqualTo(7L);
+        assertThat(pdf.getFirst().pages()).extracting(RecallResultItem.PageHit::pageNo).containsExactly(4);
+        assertThat(pdf.getFirst().pages().getFirst().evidence()).contains("紫藤折纸调度法");
+        assertThat(pdf.getFirst().reason()).contains("命中");
+        assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE_WITH_DOCUMENTS).endsWith("几条结果");
+    }
+
+    @Test void failedPickerWithNothingLiteralDoesNotClaimNotFound() {
+        pdf(4);
+        files.remove(21L);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
+        var result = service.get(99, service.create(99, "土豆火星驾驶舱").searchId(), "one");
+        verify(picker).pick(anyString(),anyList());
+        assertThat(result.items()).isEmpty();
+        assertThat(result.pickUnavailable()).isTrue();
+        assertThat(result.note()).isEqualTo("绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试");
+    }
+
+    @Test void failedPickerDoesNotInventDocumentPagesForUnrelatedQuery() {
+        pdf(4);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException("MODEL_UNAVAILABLE"));
+        var result=service.get(99,service.create(99,"土豆火星驾驶舱").searchId(),"one");
+        assertThat(result.items()).noneMatch(item -> "PDF".equals(item.kind()));
+        assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE);
     }
 }

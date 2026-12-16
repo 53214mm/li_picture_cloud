@@ -25,7 +25,8 @@ services:
       PGVECTOR_PASSWORD: ${PGVECTOR_PASSWORD:?PGVECTOR_PASSWORD is required}
       RECALL_ENABLED: ${RECALL_ENABLED:?RECALL_ENABLED is required}
       SPRING_PROFILES_ACTIVE: prod
-      JAVA_TOOL_OPTIONS: -Xms96m -Xmx320m -XX:MaxMetaspaceSize=192m -XX:+ExitOnOutOfMemoryError
+      # 堆 224m：640m 容器里堆外约 300m（需求022 内存复验，D-33）；GC 日志在容器 /tmp，3×20MB 滚动
+      JAVA_TOOL_OPTIONS: -Xms96m -Xmx224m -XX:MaxMetaspaceSize=192m -XX:+ExitOnOutOfMemoryError -Xlog:gc*:file=/tmp/gc.log:time,uptime,level,tags:filecount=3,filesize=20m
       MYSQL_HOST: lipicturecloud-mysql
       MYSQL_PORT: 3306
       REDIS_HOST: lipicturecloud-redis

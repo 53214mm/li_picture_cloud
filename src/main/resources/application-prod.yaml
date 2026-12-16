@@ -30,6 +30,10 @@ server:
         http-only: true
         same-site: lax
 
+sa-token:
+  cookie:
+    secure: ${SESSION_COOKIE_SECURE:true}
+
 mybatis-plus:
   configuration:
     log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl

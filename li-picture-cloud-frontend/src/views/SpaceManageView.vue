@@ -43,7 +43,7 @@
             <div class="space-meter">
               <div class="meter-item">
                 <div class="meter-label">
-                  <span>图片</span><span>{{ sp.totalCount }} / {{ sp.maxCount }}</span>
+                  <span>素材</span><span>{{ sp.totalCount }} / {{ sp.maxCount }}</span>
                 </div>
                 <div class="meter-bar">
                   <div class="meter-fill count-fill" :style="{ width: countPercent(sp) + '%' }"></div>

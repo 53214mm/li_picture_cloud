@@ -15,6 +15,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 public class DashScopeChatCaller {
     public record Reply(JsonNode content, long inputTokens, long outputTokens) {}
@@ -38,6 +39,10 @@ public class DashScopeChatCaller {
     }
 
     public Reply chat(String model, Object content, int maxTokens) {
+        return chat(model, content, maxTokens, UnaryOperator.identity());
+    }
+
+    Reply chat(String model, Object content, int maxTokens, UnaryOperator<String> prepareModelJson) {
         String body;
         try {
             body = rest.post().uri(endpoint).contentType(MediaType.APPLICATION_JSON)
@@ -54,16 +59,18 @@ public class DashScopeChatCaller {
             throw new RetryableException("MODEL_UNAVAILABLE");
         }
         if (body == null) throw new RetryableException("PARSE_ERROR");
+        long outputTokens = -1;
         try {
             JsonNode root = json.readTree(body);
+            var usage = root.path("usage");
+            outputTokens = usage.path("completion_tokens").asLong(-1);
             String text = root.path("choices").path(0).path("message").path("content").asText("");
             int start = text.indexOf('{'), end = text.lastIndexOf('}');
-            if (start < 0 || end < start) throw new RetryableException("PARSE_ERROR");
-            var usage = root.path("usage");
-            return new Reply(json.readTree(text.substring(start,end+1)),usage.path("prompt_tokens").asLong(),
+            if (start < 0 || end < start) throw new RetryableException("PARSE_ERROR", outputTokens);
+            return new Reply(json.readTree(prepareModelJson.apply(text.substring(start,end+1))),usage.path("prompt_tokens").asLong(),
                     usage.path("completion_tokens").asLong());
         } catch (JsonProcessingException e) {
-            throw new RetryableException("PARSE_ERROR");
+            throw new RetryableException("PARSE_ERROR", outputTokens);
         }
     }
 }

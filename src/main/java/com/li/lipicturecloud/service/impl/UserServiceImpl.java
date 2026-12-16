@@ -1,5 +1,7 @@
 package com.li.lipicturecloud.service.impl;
 
+import cn.dev33.satoken.context.SaHolder;
+import cn.dev33.satoken.context.model.SaCookie;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -22,6 +24,7 @@ import com.li.lipicturecloud.model.enums.UserRoleEnum;
 import com.li.lipicturecloud.model.vo.UserVO;
 import com.li.lipicturecloud.service.PasswordHashService;
 import com.li.lipicturecloud.service.UserService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
@@ -42,6 +45,7 @@ import static com.li.lipicturecloud.constant.UserConstant.SESSION_USER_KEY;
  * 继承 MyBatis-Plus 的 ServiceImpl，自动获得通用 CRUD 实现。
  * 重点实现用户登录、注销等认证相关逻辑。
  */
+@Slf4j
 @Service
 public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         implements UserService {
@@ -229,10 +233,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         // 将 User 实体转换为 UserVO（脱敏，不包含密码）
         UserVO userVO = convertToVO(user);
 
-        // 获取（或创建）HttpSession，将 UserVO 存入 Session
-        // 存入的 key 为 SESSION_USER_KEY = "loginUser"
-        HttpSession session = request.getSession();
-        session.setAttribute(SESSION_USER_KEY, userVO);
+        startLoginSession(request, userVO);
 
         //记录用户登录态到 Sa-token，便于空间鉴权时使用，注意保证该用户信息与 SpringSession 中的信息过期时间一致
         StpKit.SPACE.login(user.getId());
@@ -248,28 +249,42 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         return userVO;
     }
 
+    /** 登录成功后作废旧会话，避免复用登录前的会话 ID 或沿用其他账号的属性。 */
+    HttpSession startLoginSession(HttpServletRequest request, UserVO userVO) {
+        HttpSession previous = request.getSession(false);
+        if (previous != null) {
+            previous.invalidate();
+        }
+        HttpSession session = request.getSession(true);
+        session.setAttribute(SESSION_USER_KEY, userVO);
+        return session;
+    }
+
     /**
      * 用户注销（退出登录）
      * <p>
-     * 注销流程：
-     * <ol>
-     *   <li>获取当前 Session（不新建，仅获取已有的）</li>
-     *   <li>移除 Session 中 key 为 "loginUser" 的属性</li>
-     *   <li>标记登录态失效</li>
-     * </ol>
+     * 作废当前会话，再尝试注销本次请求携带的 Sa-Token 令牌。
+     * 登录态由 Spring Session 决定，令牌清理失败不影响退出。
      *
      * @param request HTTP 请求对象
      * @return true 表示注销成功
      */
     @Override
     public boolean userLogout(HttpServletRequest request) {
-        // 获取已有的 Session，传入 false 表示不自动创建新 Session
         HttpSession session = request.getSession(false);
         if (session != null) {
-            // 移除 Session 中的用户信息，使登录态失效
-            session.removeAttribute(SESSION_USER_KEY);
+            session.invalidate();
         }
-        // 无论 Session 是否存在，注销操作均视为成功
+        try {
+            StpKit.SPACE.logout();
+            // 旧版 satoken 默认写在根路径，注销 /api 下的同名 Cookie 无法清掉它。
+            var cookie = StpKit.SPACE.getConfigOrGlobal().getCookie();
+            SaHolder.getResponse().addCookie(new SaCookie(StpKit.SPACE.getTokenName(), "")
+                    .setPath("/").setMaxAge(0).setHttpOnly(true)
+                    .setSecure(cookie.getSecure()).setSameSite(cookie.getSameSite()));
+        } catch (RuntimeException e) {
+            log.warn("注销当前 Sa-Token 令牌失败，异常类型 {}", e.getClass().getSimpleName());
+        }
         return true;
     }
 
