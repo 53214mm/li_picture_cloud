@@ -44,6 +44,61 @@ public class MybatisAssetRepository implements AssetRepository {
     private final Clock clock;
 
     @Override
+    public Optional<Asset> findDeviceAsset(long sourceId, String contentHash) {
+        return Optional.ofNullable(assets.selectOne(new QueryWrapper<AssetEntity>()
+                .eq("origin", "DEVICE").eq("sourceId", sourceId).eq("contentHash", contentHash))).map(this::asset);
+    }
+
+    @Override
+    @Transactional
+    public DeviceWrite createDeviceProcessing(long ownerUserId, long sourceId, String contentHash, String fileName,
+                                              Instant capturedAt, int width, int height, Understanding u,
+                                              String model, String promptVersion) {
+        var asset = new AssetEntity();
+        asset.setOrigin("DEVICE");
+        asset.setKind("IMAGE");
+        asset.setOwnerUserId(ownerUserId);
+        asset.setSourceId(sourceId);
+        asset.setContentHash(contentHash);
+        asset.setFileName(fileName);
+        asset.setCapturedAt(Date.from(capturedAt));
+        asset.setWidth(width);
+        asset.setHeight(height);
+        // No lease and no PENDING state: the cloud worker cannot process a local file.
+        asset.setStatus("PROCESSING");
+        asset.setAttempts(0);
+        asset.setNextAttemptAt(Date.from(clock.instant()));
+        assets.insert(asset);
+        var segment = row(asset.getId(), 1, u, model, promptVersion);
+        segments.insert(segment);
+        return new DeviceWrite(asset.getId(), segment.getId());
+    }
+
+    @Override
+    public boolean markDeviceReady(long assetId) {
+        return assets.update(null, transition("READY").eq("id", assetId).eq("origin", "DEVICE")
+                .eq("status", "PROCESSING").isNull("leaseUntil").isNull("claimToken")) == 1;
+    }
+
+    @Override
+    @Transactional
+    public void deleteDeviceAsset(long assetId) {
+        var pending = assets.selectOne(new QueryWrapper<AssetEntity>().select("id").eq("id", assetId)
+                .eq("origin", "DEVICE").eq("status", "PROCESSING").last("FOR UPDATE"));
+        if (pending == null) return;
+        deleteSegments(assetId);
+        assets.deleteById(assetId);
+    }
+
+    @Override
+    public Map<String, Long> readyDeviceAssetsByHashes(long sourceId, Collection<String> hashes) {
+        if (hashes.isEmpty()) return Map.of();
+        return assets.selectList(new QueryWrapper<AssetEntity>().select("contentHash", "id")
+                .eq("origin", "DEVICE").eq("sourceId", sourceId).eq("status", "READY")
+                .in("contentHash", hashes)).stream().collect(Collectors.toMap(AssetEntity::getContentHash, AssetEntity::getId));
+    }
+
+    @Override
     public Optional<Asset> findById(long id) {
         return Optional.ofNullable(assets.selectById(id)).map(this::asset);
     }

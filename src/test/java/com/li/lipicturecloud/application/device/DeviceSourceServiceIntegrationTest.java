@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.domain.device.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.li.lipicturecloud.application.recall.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +24,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @Transactional
 class DeviceSourceServiceIntegrationTest {
+    @MockitoBean UnderstandingModel model;
+    @MockitoBean RecallEmbedder embedder;
+    @MockitoBean RecallQuota quota;
+    @MockitoBean RecallIndex index;
     @Autowired DeviceRepository devices;
     @Autowired DeviceSourceService service;
     @Autowired JdbcTemplate jdbc;

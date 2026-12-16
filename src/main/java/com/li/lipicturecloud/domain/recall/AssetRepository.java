@@ -71,4 +71,14 @@ public interface AssetRepository {
     Optional<SegmentsWrite> replaceSegmentsIfClaimed(long assetId, String token, List<SegmentDraft> drafts);
     /** 按段 id 取段（任何页），key 为段 id；不存在的 id 不在结果里。 */
     Map<Long, AssetSegment> findSegmentsByIds(Collection<Long> segmentIds);
+
+    record DeviceWrite(long assetId, long segmentId) {}
+    Optional<Asset> findDeviceAsset(long sourceId, String contentHash);
+    DeviceWrite createDeviceProcessing(long ownerUserId, long sourceId, String contentHash, String fileName,
+                                       Instant capturedAt, int width, int height, Understanding u,
+                                       String model, String promptVersion);
+    boolean markDeviceReady(long assetId);
+    /** Only remove an unfinished device write. The caller cleans its vector first. */
+    void deleteDeviceAsset(long assetId);
+    Map<String, Long> readyDeviceAssetsByHashes(long sourceId, Collection<String> hashes);
 }

@@ -61,6 +61,12 @@ public class MybatisDeviceRepository implements DeviceRepository {
                         s.getUpdateTime(), s.getRevokedAt()));
     }
 
+    @Override public boolean lockActiveSource(long sourceId) {
+        var row = sources.selectOne(new QueryWrapper<AssetSourceEntity>().select("status")
+                .eq("id", sourceId).last("FOR UPDATE"));
+        return row != null && SourceStatus.ACTIVE.name().equals(row.getStatus());
+    }
+
     @Override public Optional<Device> lockDevice(long deviceId) {
         return Optional.ofNullable(devices.selectOne(new QueryWrapper<DeviceEntity>()
                 .eq("id", deviceId).last("FOR UPDATE"))).map(this::device);
