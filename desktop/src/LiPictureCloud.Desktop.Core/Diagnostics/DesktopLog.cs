@@ -7,7 +7,7 @@ public enum DesktopEvent
     Started, BackgroundStarted, StartFailed, Activated, Hidden, Exit, WindowStateFailed,
     ExternalOpened, ExternalFailed, NavigationBlocked, NavigationFailed, InstanceFailed,
     AutostartFailed, AutostartEnabled, AutostartDisabled,
-    MessageRejected, HandlerFailed, BridgeFailed
+    MessageRejected, HandlerFailed, BridgeFailed, CredentialReadFailed
 }
 
 public sealed class DesktopLog(string directory)
