@@ -12,7 +12,7 @@
   const root = host.attachShadow({ mode: 'open' })
   root.innerHTML = `
     <style>
-      section { width:min(336px,80vw);padding:16px;border:1px solid #cbd3de;border-radius:14px;
+      section { width:min(336px,80vw);max-height:85vh;overflow:auto;padding:16px;border:1px solid #cbd3de;border-radius:14px;
         box-shadow:0 8px 32px #18283e26;background:#fff;color:#211e1a;font:14px/1.5 system-ui }
       header { display:flex;justify-content:space-between;align-items:center;font-weight:600 }
       button,textarea,select { font:inherit;box-sizing:border-box;border:1px solid #cbd3de;
@@ -31,17 +31,38 @@
       <label>参数 JSON<textarea rows="3" spellcheck="false">{}</textarea></label>
       <button id="send">发送</button>
       <button id="pair">绑定这台电脑</button>
+      <button id="pick">选择文件夹</button>
+      <p id="estimate" style="overflow-wrap:anywhere"></p>
+      <label><input type="checkbox" id="auto">登录 Windows 后自动启动</label>
+      <button id="enable" disabled>确认开启</button>
       <pre aria-live="polite">等待发送</pre>
     </section>`
   const get = s => root.querySelector(s)
   const show = text => { get('pre').textContent = text }
-  let pairId, requestId
+  let pairId, requestId, pickId, selected
+  const clearSelection = () => {
+    pickId = selected = null
+    get('#enable').disabled = true
+    get('#estimate').textContent = ''
+  }
   const receive = async e => {
     try {
       const message = typeof e.data === 'string' ? JSON.parse(e.data) : e.data
       if (message.type === 'sessionChanged') {
+        clearSelection()
         requestId = pairId = null
         return show('登录状态已变化，请重新查询')
+      }
+      if (pickId && message.id === pickId) {
+        pickId = null
+        if (!message.ok || message.data.cancelled) return show(message.error || '已取消')
+        selected = message.data
+        const { path, imageCount, capped, estSeconds, estCost } = selected
+        get('#estimate').textContent = path + '，' + (capped ? '至少 ' : '') + imageCount +
+          ' 张，预计 ' + estSeconds + ' 秒，约 ¥' + estCost.toFixed(2) +
+          '。开启后将向平台发送缩小图和识别文字进行整理。'
+        get('#enable').disabled = false
+        return show('等待确认，尚未开启')
       }
       if (message.id && message.id !== pairId && message.id !== requestId) return
       if (pairId && message.id === pairId) {
@@ -62,6 +83,18 @@
     } catch { show('无法解析回复') }
   }
   web.addEventListener('message', receive)
+  get('#pick').onclick = () => {
+    clearSelection()
+    pickId = crypto.randomUUID()
+    web.postMessage({ id: pickId, type: 'pickFolder', payload: {} })
+  }
+  get('#enable').onclick = () => {
+    if (!selected) return
+    requestId = crypto.randomUUID()
+    web.postMessage({ id: requestId, type: 'enableSource',
+      payload: { path: selected.path, autostart: get('#auto').checked } })
+    clearSelection()
+  }
   get('#pair').onclick = () => {
     if (pairId) return
     pairId = crypto.randomUUID()

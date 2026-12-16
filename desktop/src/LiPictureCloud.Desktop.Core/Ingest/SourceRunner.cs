@@ -73,7 +73,8 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
                     if (source.Status == "UNAVAILABLE") return;
-                    if (!ImageFiles.SafeRoot(Root)) throw new RootUnavailableException();
+                    if (!FolderRules.Allowed(Root, Directory.GetParent(paths.Root)!.FullName))
+                        throw new RootUnavailableException();
                     try { watcher = new FolderWatcher(Root); }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
                     { throw new RootUnavailableException(); }

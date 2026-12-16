@@ -4,6 +4,7 @@ using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
+using LiPictureCloud.Desktop.Core.Ingest;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -24,6 +25,8 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
     private readonly CancellationTokenSource lifetime = new();
     private PlatformClient? client;
+    private SourceSession? sources;
+    private readonly Autostart autostart;
     private bool exiting;
     private bool everShown;
 
@@ -44,7 +47,7 @@ internal sealed class MainForm : Form
         Size = new Size(1200, 800);
         RestoreBoundsIfVisible();
         Controls.Add(browser);
-        var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
+        autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
             Program.IsDebugBuild);
         tray = new TrayController(trayIcon, ShowFromTray, Exit, autostart, log);
 #if DEBUG
@@ -83,11 +86,18 @@ internal sealed class MainForm : Form
             AccountCoordinator? accounts = null;
             SessionProbe? probe = null;
             PairingFlow? flow = null;
+            SourceHandlers? folders = null;
             if (knownSite)
             {
                 client = new PlatformClient(options.SiteOrigin);
                 accounts = new AccountCoordinator(paths);
                 flow = new PairingFlow(accounts, client);
+                sources = new SourceSession(paths, accounts, client, new ImagePreparer());
+                folders = new(paths, accounts, client, PickFolder, enabled =>
+                {
+                    if (enabled) autostart.Enable();
+                    else autostart.Disable();
+                }, sources.Restart);
                 probe = new SessionProbe(client, async () =>
                 {
                     var cookies = await web.CookieManager.GetCookiesAsync(options.SiteOrigin + "/api/user/current");
@@ -99,7 +109,7 @@ internal sealed class MainForm : Form
                     .Replace("__LP_ORIGIN__", JsonSerializer.Serialize(options.SiteOrigin)));
                 if (IsDisposed || exiting) return;
             }
-            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, lifetime.Token);
+            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, lifetime.Token);
             web.NavigationCompleted += async (_, e) =>
             {
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -118,6 +128,16 @@ internal sealed class MainForm : Form
             if (Visible) MessageBox.Show(this, "无法启动内置浏览器，请检查 WebView2 运行时。", Text);
             Exit();
         }
+    }
+
+    private string? PickFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "选择要自动整理的图片文件夹", UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
     }
 
     private bool AllowNavigation(string url)
@@ -219,6 +239,7 @@ internal sealed class MainForm : Form
             probeTimer.Dispose();
             if (!lifetime.IsCancellationRequested) lifetime.Cancel();
             lifetime.Dispose();
+            sources?.Dispose();
             client?.Dispose();
             tray?.Dispose();
             trayIcon?.Dispose();

@@ -4,6 +4,7 @@ using LiPictureCloud.Desktop.Core.Api;
 using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
+using LiPictureCloud.Desktop.Core.Ingest;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 
@@ -21,7 +22,7 @@ internal sealed class BridgeHost
     private readonly CancellationToken lifetime;
 
     internal BridgeHost(CoreWebView2 web, NavigationPolicy policy, DesktopOptions options, DesktopLog log,
-        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, CancellationToken lifetime)
+        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders, CancellationToken lifetime)
     {
         this.web = web;
         this.policy = policy;
@@ -59,7 +60,31 @@ internal sealed class BridgeHost
             _ = ObservePairingAsync(start.Completion, navigationId);
             return new { start.UserCode, start.DeviceName };
         });
-        web.NavigationStarting += (_, e) => { if (!e.Cancel) navigationId = e.NavigationId; };
+        if (folders != null)
+        {
+            dispatcher.Register("pickFolder", async _ =>
+            {
+                ulong document = navigationId;
+                var choice = await folders.PickAsync(lifetime);
+                if (document != navigationId) folders.ClearSelection();
+                return choice == null ? new { cancelled = true } : choice;
+            });
+            dispatcher.Register("enableSource", async payload =>
+            {
+                if (payload.ValueKind != JsonValueKind.Object ||
+                    !payload.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
+                    !payload.TryGetProperty("autostart", out var auto) || auto.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new BridgeError("BAD_MESSAGE");
+                var id = await folders.EnableAsync(path.GetString()!, auto.GetBoolean(), lifetime);
+                return new { sourceId = id.ToString() };
+            });
+        }
+        web.NavigationStarting += (_, e) =>
+        {
+            if (e.Cancel) return;
+            navigationId = e.NavigationId;
+            folders?.ClearSelection();
+        };
         web.WebMessageReceived += Receive;
         web.FrameCreated += ObserveFrame;
     }
