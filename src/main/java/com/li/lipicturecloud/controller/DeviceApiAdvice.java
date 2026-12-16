@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @ConditionalOnProperty(name = "app.device.enabled", havingValue = "true")
-@RestControllerAdvice(assignableTypes = DevicePairingController.class)
+@RestControllerAdvice(assignableTypes = {DevicePairingController.class, DeviceController.class, DeviceManageController.class})
 public class DeviceApiAdvice {
     @ExceptionHandler(DeviceApiException.class)
     public ResponseEntity<BaseResponse<?>> handle(DeviceApiException error) {
