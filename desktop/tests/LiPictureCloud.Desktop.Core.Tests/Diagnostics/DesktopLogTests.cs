@@ -7,6 +7,22 @@ namespace LiPictureCloud.Desktop.Core.Tests.Diagnostics;
 public class DesktopLogTests
 {
     [Fact]
+    public void LogsOnlyTheNavigationStatus()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var log = new DesktopLog(dir.FullName);
+            log.Write(DesktopEvent.NavigationFailed, "status", "ConnectionAborted");
+            log.Write(DesktopEvent.NavigationFailed, "url", "https://example.com/");
+            log.Write(DesktopEvent.NavigationFailed, "status", "value\r\nextra");
+            string line = Assert.Single(File.ReadAllLines(Assert.Single(dir.GetFiles()).FullName));
+            Assert.EndsWith(" NavigationFailed status=ConnectionAborted", line);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void WritesDailyFileAndDropsOlderThanSevenDays()
     {
         var dir = Directory.CreateTempSubdirectory();

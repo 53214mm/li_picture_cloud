@@ -21,6 +21,7 @@ internal sealed class MainForm : Form
     private readonly Icon trayIcon;
     private BridgeHost? bridge;
     private bool exiting;
+    private bool everShown;
 
     public MainForm(DesktopOptions options, LocalPaths paths, DesktopLog log)
     {
@@ -76,7 +77,7 @@ internal sealed class MainForm : Form
             web.NavigationCompleted += (_, e) =>
             {
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    log.Write(DesktopEvent.NavigationFailed);
+                    log.Write(DesktopEvent.NavigationFailed, "status", e.WebErrorStatus.ToString());
             };
             bridge = new BridgeHost(web, navigation, options, log);
             web.Navigate(options.StartUrl);
@@ -127,11 +128,17 @@ internal sealed class MainForm : Form
         Close();
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        everShown = true;
+        base.OnShown(e);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
         if (e.Cancel) return;
-        SaveBounds();
+        if (everShown) SaveBounds();
         if (!exiting && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;

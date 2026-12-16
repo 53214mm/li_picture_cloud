@@ -29,10 +29,23 @@ public sealed class DesktopLog(string directory)
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    public void Write(DesktopEvent name) => Append(name, null);
-    public void Failure(DesktopEvent name, Exception error) => Append(name, error.GetType());
+    public void Write(DesktopEvent name) => Append(name, "");
+    public void Failure(DesktopEvent name, Exception error) => Append(name, $" exception={error.GetType().Name}");
 
-    private void Append(DesktopEvent name, Type? exceptionType)
+    public void Write(DesktopEvent name, string key, string value)
+    {
+        // Only permit WebView2 status names. Never log arbitrary fields, URLs or messages.
+        if (name != DesktopEvent.NavigationFailed || key != "status") return;
+        if (value is not ("Unknown" or "CertificateCommonNameIsIncorrect" or "CertificateExpired"
+            or "ClientCertificateContainsErrors" or "CertificateRevoked" or "CertificateIsInvalid"
+            or "ServerUnreachable" or "Timeout" or "ErrorHttpInvalidServerResponse" or "ConnectionAborted"
+            or "ConnectionReset" or "Disconnected" or "CannotConnect" or "HostNameNotResolved"
+            or "OperationCanceled" or "RedirectFailed" or "UnexpectedError"
+            or "ValidAuthenticationCredentialsRequired" or "ValidProxyAuthenticationRequired")) return;
+        Append(name, $" status={value}");
+    }
+
+    private void Append(DesktopEvent name, string detail)
     {
         lock (gate)
         {
@@ -41,7 +54,6 @@ public sealed class DesktopLog(string directory)
                 Directory.CreateDirectory(directory);
                 var now = DateTime.Now;
                 string file = Path.Combine(directory, now.ToString("'desktop-'yyyyMMdd'.log'", CultureInfo.InvariantCulture));
-                string detail = exceptionType == null ? "" : $" exception={exceptionType.Name}";
                 File.AppendAllText(file, $"{now:HH:mm:ss.fff} {name}{detail}{Environment.NewLine}");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
