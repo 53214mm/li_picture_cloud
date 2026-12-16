@@ -17,6 +17,8 @@ internal sealed class MainForm : Form
     private readonly DesktopLog log;
     private readonly NavigationPolicy navigation;
     private readonly TrayController tray;
+    private readonly Icon windowIcon;
+    private readonly Icon trayIcon;
     private BridgeHost? bridge;
     private bool exiting;
 
@@ -27,7 +29,11 @@ internal sealed class MainForm : Form
         this.log = log;
         navigation = new NavigationPolicy(options.SiteOrigin);
         Text = "LiPictureCloud";
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        using var ico = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico")!;
+        windowIcon = new Icon(ico);
+        Icon = windowIcon;
+        ico.Position = 0;
+        trayIcon = IconPicker.Load(ico, SystemInformation.SmallIconSize);
         MinimumSize = new Size(640, 480);
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1200, 800);
@@ -35,7 +41,7 @@ internal sealed class MainForm : Form
         Controls.Add(browser);
         var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
             Program.IsDebugBuild);
-        tray = new TrayController(Icon!, ShowFromTray, Exit, autostart, log);
+        tray = new TrayController(trayIcon, ShowFromTray, Exit, autostart, log);
 #if DEBUG
         tray.AddPanel(async () =>
         {
@@ -172,7 +178,12 @@ internal sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) tray?.Dispose();
+        if (disposing)
+        {
+            tray?.Dispose();
+            trayIcon?.Dispose();
+            windowIcon?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

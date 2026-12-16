@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <EmbeddedResource Include="../../src/LiPictureCloud.Desktop/Assets/app.ico" LogicalName="app.ico" />
     <ProjectReference Include="../../src/LiPictureCloud.Desktop.Core/LiPictureCloud.Desktop.Core.csproj" />
   </ItemGroup>
 
