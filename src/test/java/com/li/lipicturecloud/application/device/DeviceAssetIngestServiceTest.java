@@ -10,10 +10,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.time.*;
 import java.util.*;
@@ -36,7 +38,9 @@ class DeviceAssetIngestServiceTest {
     final DeviceAssetUpload upload = new DeviceAssetUpload(HASH, "d:/private\\test.png", NOW, 80, 60,
             "文 字", new byte[]{-1,-40,0});
     final Understanding expected = new Understanding("文字", "app", "blue", "summary", List.of());
-    final DeviceAssetIngestService service = serviceAt(NOW);
+    final Clock clock = mock(Clock.class);
+    final DeviceAssetIngestService service = new DeviceAssetIngestService(devices, assets, model, embedder,
+            index, quota, usage, clock, TransactionOperations.withoutTransaction(), 2097152, "flash");
 
     private DeviceAssetIngestService serviceAt(Instant now) {
         return new DeviceAssetIngestService(devices, assets, model, embedder, index, quota, usage,
@@ -48,6 +52,8 @@ class DeviceAssetIngestServiceTest {
     }
 
     @BeforeEach void setup() {
+        when(clock.instant()).thenReturn(NOW);
+        when(clock.withZone(any())).thenAnswer(call -> Clock.fixed(clock.instant(), call.getArgument(0)));
         when(devices.activeSource(7)).thenReturn(source(SourceStatus.ACTIVE));
         when(devices.lockActiveSource(3)).thenReturn(true);
         when(quota.forCurrentDay()).thenReturn(quota);
@@ -155,10 +161,86 @@ class DeviceAssetIngestServiceTest {
         when(embedder.embedAll(anyList())).thenThrow(new IllegalStateException("private-error-marker"));
         failure(503,"RETRY_LATER");
         assertThat(output.getAll()).contains("device_ingest_failed deviceId=7 exception=IllegalStateException")
+                .contains("stage=embed")
                 .doesNotContain("private-error-marker");
         verify(quota,never()).release(any(),anyLong());
         verify(assets,only()).findDeviceAsset(3,HASH);
         verifyNoInteractions(index);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void retryAfterEmbeddingFailureChargesOnceAndLogsOnlySafeFields(CapturedOutput output) {
+        var upstream = new RestClientResponseException("sensitive message", 502, "sensitive status",
+                null, "sensitive body".getBytes(), null);
+        when(embedder.embedAll(anyList())).thenThrow(upstream).thenReturn(List.of(new float[]{1}, new float[]{2}));
+        failure(503,"RETRY_LATER");
+        when(clock.instant()).thenReturn(NOW.plusSeconds(60));
+        assertThat(service.ingest(dev,upload)).isEqualTo(new IngestResult(4,AssetStatus.READY,false));
+        verify(model,only()).understandBrief(any());
+        verify(quota).tryAcquire(UNDERSTAND,9);
+        verify(quota,never()).release(any(),anyLong());
+        verify(usage,only()).recordSuccess(9,ModelTask.RECALL_UNDERSTANDING,null,ModelProvider.DASHSCOPE,
+                "flash",CostSource.PLATFORM,new ModelUsageSnapshot(10L,20L,1,null));
+        assertThat(output.getAll()).contains("device_ingest_failed", "stage=embed", "status=502",
+                "exception=RestClientResponseException").doesNotContain("sensitive", HASH, "test.png", "文 字");
+    }
+
+    @Test void retryWindowStartsAtFirstFailureAndDoesNotSlide() {
+        when(embedder.embedAll(anyList())).thenReturn(List.of());
+        failure(503,"RETRY_LATER");
+        when(clock.instant()).thenReturn(NOW.plusSeconds(899));
+        failure(503,"RETRY_LATER");
+        verify(model).understandBrief(any());
+        when(clock.instant()).thenReturn(NOW.plusSeconds(901));
+        failure(503,"RETRY_LATER");
+        verify(model,times(2)).understandBrief(any());
+    }
+
+    @Test void retryCacheEvictsOldestOfFiveHundredEntries() {
+        when(embedder.embedAll(anyList())).thenReturn(List.of());
+        failure(503,"RETRY_LATER");
+        for (int i = 1; i <= 500; i++) {
+            var other = new DeviceAssetUpload("%064x".formatted(i), "image.png", NOW, 80, 60, null, upload.image());
+            assertThatThrownBy(() -> service.ingest(dev,other)).hasMessage("RETRY_LATER");
+        }
+        var second = new DeviceAssetUpload("%064x".formatted(1), "image.png", NOW, 80, 60, null, upload.image());
+        assertThatThrownBy(() -> service.ingest(dev,second)).hasMessage("RETRY_LATER");
+        verify(model,times(501)).understandBrief(any());
+        failure(503,"RETRY_LATER");
+        verify(model,times(502)).understandBrief(any());
+    }
+
+    @Test void failedResultIsIsolatedBySourceAndClearedAfterSuccessfulRetry() {
+        when(embedder.embedAll(anyList())).thenReturn(List.of());
+        failure(503,"RETRY_LATER");
+        when(devices.activeSource(7)).thenReturn(Optional.of(new AssetSource(8,9,7,"other",SourceStatus.ACTIVE,1,NOW,NOW,null)));
+        failure(503,"RETRY_LATER");
+        verify(model,times(2)).understandBrief(any());
+        when(devices.activeSource(7)).thenReturn(source(SourceStatus.ACTIVE));
+        when(embedder.embedAll(anyList())).thenReturn(List.of(new float[]{1},new float[]{2}));
+        assertThat(service.ingest(dev,upload).status()).isEqualTo(AssetStatus.READY);
+        verify(model,times(2)).understandBrief(any());
+        // Simulate a later deletion: the repository again has no READY row.
+        service.ingest(dev,upload);
+        verify(model,times(3)).understandBrief(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"write", "index", "ready"})
+    @ExtendWith(OutputCaptureExtension.class)
+    void subsequentFailuresLogStageAndRetryWithoutUnderstanding(String stage, CapturedOutput output) {
+        var error = new IllegalStateException("private marker");
+        switch (stage) {
+            case "write" -> when(assets.createDeviceProcessing(9,3,HASH,"test.png",NOW,80,60,expected,"flash","brief"))
+                    .thenThrow(error).thenReturn(new AssetRepository.DeviceWrite(4,5));
+            case "index" -> doThrow(error).doNothing().when(index).upsert(anyList());
+            case "ready" -> when(assets.markDeviceReady(4)).thenThrow(error).thenReturn(true);
+        }
+        failure(503,"RETRY_LATER");
+        assertThat(service.ingest(dev,upload).status()).isEqualTo(AssetStatus.READY);
+        verify(model).understandBrief(any());
+        assertThat(output.getAll()).contains("stage=" + stage).doesNotContain("private marker");
     }
 
     @Test void indexFailureDeletesRowsAnd503() {
@@ -174,6 +256,18 @@ class DeviceAssetIngestServiceTest {
         verify(index).removeSegments(List.of(5L));
         verify(assets).deleteDeviceAsset(4);
         verify(assets,never()).markDeviceReady(anyLong());
+    }
+
+    @Test void pauseDuringReadyDoesNotBillAgainWhenSameSourceResumes() {
+        when(devices.lockActiveSource(3)).thenReturn(false, true);
+        failure(409,"SOURCE_NOT_ACTIVE");
+        when(devices.activeSource(7)).thenReturn(source(SourceStatus.PAUSED));
+        failure(409,"SOURCE_NOT_ACTIVE");
+        when(devices.activeSource(7)).thenReturn(source(SourceStatus.ACTIVE));
+        assertThat(service.ingest(dev,upload).status()).isEqualTo(AssetStatus.READY);
+        verify(model).understandBrief(any());
+        verify(quota).tryAcquire(UNDERSTAND,9);
+        verify(assets,times(2)).createDeviceProcessing(9,3,HASH,"test.png",NOW,80,60,expected,"flash","brief");
     }
 
     @Test void concurrentDuplicateReturnsExisting() {
