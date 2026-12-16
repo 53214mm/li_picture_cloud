@@ -29,6 +29,10 @@ public sealed class SourceHandlers(LocalPaths paths, AccountCoordinator accounts
         picking = true;
         try
         {
+            // Return from WebView2's message callback before entering the modal WinForms loop.
+            await Task.Yield();
+            token.ThrowIfCancellationRequested();
+            Verify(generation);
             var path = pick();
             if (path == null) return null;
             var estimate = await Task.Run(() =>

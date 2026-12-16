@@ -90,6 +90,23 @@ public class BridgeSourceHandlersTests : TempFolder
         Assert.Equal(1, starts);
     }
 
+    [Fact] public async Task DefersModalPickerUntilWebMessageCallbackReturns()
+    {
+        await LoginAsync();
+        int caller = Environment.CurrentManagedThreadId;
+        bool returning = false, reentered = false;
+        var handlers = new SourceHandlers(new LocalPaths(Core.Config.SiteKey.Dev, Root), accounts, api,
+            () =>
+            {
+                reentered = Environment.CurrentManagedThreadId == caller && !returning;
+                return null;
+            }, _ => { }, () => { });
+        var choice = handlers.PickAsync();
+        returning = true;
+        Assert.Null(await choice);
+        Assert.False(reentered);
+    }
+
     [Fact] public async Task PickFolderDoesNoNetwork()
     {
         await LoginAsync();
