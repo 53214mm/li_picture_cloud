@@ -1,6 +1,7 @@
 package com.li.lipicturecloud.aop;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.li.lipicturecloud.application.device.DeviceSourceService;
 import com.li.lipicturecloud.application.device.DeviceTokens;
 import com.li.lipicturecloud.controller.DeviceController;
 import com.li.lipicturecloud.domain.device.*;
@@ -19,7 +20,8 @@ class DeviceTokenInterceptorTest {
     final DeviceRepository devices = mock(DeviceRepository.class);
     final Instant now = Instant.parse("2026-12-16T00:00:00Z");
     final DeviceTokenInterceptor interceptor = new DeviceTokenInterceptor(devices, Clock.fixed(now, ZoneOffset.UTC), new ObjectMapper());
-    final org.springframework.test.web.servlet.MockMvc api = MockMvcBuilders.standaloneSetup(new DeviceController())
+    final org.springframework.test.web.servlet.MockMvc api = MockMvcBuilders
+            .standaloneSetup(new DeviceController(mock(DeviceSourceService.class)))
             .addInterceptors(interceptor).build();
 
     private ResultActions call(String header) throws Exception {

@@ -1,5 +1,6 @@
 package com.li.lipicturecloud.controller;
 
+import com.li.lipicturecloud.application.device.DeviceSourceService;
 import com.li.lipicturecloud.common.BaseResponse;
 import com.li.lipicturecloud.common.ResultUtils;
 import com.li.lipicturecloud.domain.device.DeviceRepository;
@@ -20,13 +21,17 @@ import java.util.List;
 public class DeviceManageController {
     private final DeviceRepository devices;
     private final UserService users;
+    private final DeviceSourceService sources;
 
-    public record Item(long id, String name, DeviceStatus status, Instant lastSeenAt, Instant createdAt, Object source) {}
+    public record Item(long id, String name, DeviceStatus status, Instant lastSeenAt, Instant createdAt,
+                       DeviceRepository.SourceSummary source) {}
 
     @GetMapping(value = "/devices", produces = "application/json")
     public BaseResponse<List<Item>> list(HttpServletRequest request) {
         long owner = users.getLoginUser(request).getId();
+        var summaries = sources.list(owner);
         return ResultUtils.success(devices.listByUser(owner).stream()
-                .map(d -> new Item(d.id(), d.name(), d.status(), d.lastSeenAt(), d.createdAt(), null)).toList());
+                .map(d -> new Item(d.id(), d.name(), d.status(), d.lastSeenAt(), d.createdAt(), summaries.get(d.id())))
+                .toList());
     }
 }
