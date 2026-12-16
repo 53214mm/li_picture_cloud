@@ -17,6 +17,7 @@ internal sealed class MainForm : Form
     private readonly DesktopLog log;
     private readonly NavigationPolicy navigation;
     private readonly TrayController tray;
+    private BridgeHost? bridge;
     private bool exiting;
 
     public MainForm(DesktopOptions options, LocalPaths paths, DesktopLog log)
@@ -34,6 +35,15 @@ internal sealed class MainForm : Form
         Controls.Add(browser);
         var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site);
         tray = new TrayController(Icon!, ShowFromTray, Exit, autostart, log);
+#if DEBUG
+        tray.AddPanel(async () =>
+        {
+            ShowFromTray();
+            if (bridge == null) return;
+            try { await bridge.ShowPanelAsync(); }
+            catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
+        });
+#endif
     }
 
     internal async void InitializeBrowser()
@@ -61,6 +71,7 @@ internal sealed class MainForm : Form
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     log.Write(DesktopEvent.NavigationFailed);
             };
+            bridge = new BridgeHost(web, navigation, options, log);
             web.Navigate(options.StartUrl);
         }
         catch (Exception ex)

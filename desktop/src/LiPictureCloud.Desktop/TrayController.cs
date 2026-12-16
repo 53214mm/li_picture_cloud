@@ -47,6 +47,11 @@ internal sealed class TrayController : IDisposable
         }
     }
 
+#if DEBUG
+    public void AddPanel(Action show) =>
+        menu.Items.Insert(menu.Items.Count - 2, new ToolStripMenuItem("桥接调试面板", null, (_, _) => show()));
+#endif
+
     public void Dispose()
     {
         tray.Dispose();

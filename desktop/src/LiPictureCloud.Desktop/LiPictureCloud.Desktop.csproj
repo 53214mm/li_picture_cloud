@@ -9,4 +9,7 @@
     <ProjectReference Include="../LiPictureCloud.Desktop.Core/LiPictureCloud.Desktop.Core.csproj" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
   </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <EmbeddedResource Include="../../devtools/bridge-panel.js" LogicalName="bridge-panel.js" />
+  </ItemGroup>
 </Project>
