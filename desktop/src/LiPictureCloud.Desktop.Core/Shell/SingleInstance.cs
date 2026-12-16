@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using LiPictureCloud.Desktop.Core.Config;
 
 namespace LiPictureCloud.Desktop.Core.Shell;
 
@@ -10,6 +11,9 @@ public sealed class SingleInstance : IDisposable
     private Task? listener;
 
     private SingleInstance(string name, Mutex marker) => (this.name, this.marker) = (name, marker);
+
+    // Named pipes are machine-wide, unlike the session-local mutex.
+    public static string NameFor(SiteKey site, int sessionId) => $"LiPictureCloud.Desktop.{site}.{sessionId}";
 
     public static SingleInstance? TryAcquire(string name)
     {

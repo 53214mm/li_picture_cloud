@@ -27,7 +27,8 @@ internal static class Program
 
         var paths = new LocalPaths(options.Site);
         var log = new DesktopLog(paths.Logs);
-        string name = $"LiPictureCloud.Desktop.{options.Site}";
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        string name = SingleInstance.NameFor(options.Site, process.SessionId);
         using var instance = SingleInstance.TryAcquire(name);
         if (instance == null)
         {

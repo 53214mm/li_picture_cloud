@@ -1,9 +1,19 @@
 using LiPictureCloud.Desktop.Core.Shell;
+using LiPictureCloud.Desktop.Core.Config;
 
 namespace LiPictureCloud.Desktop.Core.Tests.Shell;
 
 public class SingleInstanceTests
 {
+    [Fact]
+    public void WindowsSessionsAndSitesHaveIndependentEndpoints()
+    {
+        string name = SingleInstance.NameFor(SiteKey.Test, 1);
+        Assert.Equal(name, SingleInstance.NameFor(SiteKey.Test, 1));
+        Assert.NotEqual(name, SingleInstance.NameFor(SiteKey.Test, 2));
+        Assert.NotEqual(name, SingleInstance.NameFor(SiteKey.Dev, 1));
+    }
+
     [Fact] public async Task SecondInstanceSignalsFirst()
     {
         string name = "LiPictureCloud.Test." + Guid.NewGuid().ToString("N");
