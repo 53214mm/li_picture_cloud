@@ -1,5 +1,9 @@
 package com.li.lipicturecloud.controller;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import com.li.lipicturecloud.application.device.*;
 import com.li.lipicturecloud.exception.*;
 import com.li.lipicturecloud.service.UserService;
@@ -7,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.Optional;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -21,6 +26,27 @@ class DevicePairingControllerTest {
     private org.springframework.test.web.servlet.ResultActions token() throws Exception {
         return api.perform(post("/device/pairings/demo/token").contentType("application/json")
                 .content("{\"pollSecret\":\"fixture\"}"));
+    }
+
+    @Test void internalErrorReportsTypeOnly() throws Exception {
+        var logger = (Logger) LoggerFactory.getLogger(DeviceApiAdvice.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            when(service.poll("demo", "fixture")).thenThrow(new IllegalStateException("private-fixture"));
+            token().andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(50000))
+                    .andExpect(jsonPath("$.message").value("INTERNAL"));
+            assertThat(events.list).singleElement().satisfies(event -> {
+                assertThat(event.getFormattedMessage())
+                        .isEqualTo("device_api_error code=INTERNAL exception=IllegalStateException");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     @Test void pendingIs202() throws Exception {

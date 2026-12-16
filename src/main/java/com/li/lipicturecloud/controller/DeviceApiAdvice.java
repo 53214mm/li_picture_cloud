@@ -38,12 +38,17 @@ public class DeviceApiAdvice {
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<BaseResponse<?>> internal() {
-        return reject(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL");
+    public ResponseEntity<BaseResponse<?>> internal(Exception error) {
+        log.warn("device_api_error code=INTERNAL exception={}", error.getClass().getSimpleName());
+        return errorResponse(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL");
     }
 
     private ResponseEntity<BaseResponse<?>> reject(HttpStatus status, String code) {
         log.info("device_api_error code={}", code);
+        return errorResponse(status, code);
+    }
+
+    private ResponseEntity<BaseResponse<?>> errorResponse(HttpStatus status, String code) {
         return ResponseEntity.status(status).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                 .body(ResultUtils.error(status.value() * 100, code));
     }
