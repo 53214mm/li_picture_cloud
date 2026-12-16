@@ -233,10 +233,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         // 将 User 实体转换为 UserVO（脱敏，不包含密码）
         UserVO userVO = convertToVO(user);
 
-        // 获取（或创建）HttpSession，将 UserVO 存入 Session
-        // 存入的 key 为 SESSION_USER_KEY = "loginUser"
-        HttpSession session = request.getSession();
-        session.setAttribute(SESSION_USER_KEY, userVO);
+        startLoginSession(request, userVO);
 
         //记录用户登录态到 Sa-token，便于空间鉴权时使用，注意保证该用户信息与 SpringSession 中的信息过期时间一致
         StpKit.SPACE.login(user.getId());
@@ -250,6 +247,17 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         // ============================================================
 
         return userVO;
+    }
+
+    /** 登录成功后作废旧会话，避免复用登录前的会话 ID 或沿用其他账号的属性。 */
+    HttpSession startLoginSession(HttpServletRequest request, UserVO userVO) {
+        HttpSession previous = request.getSession(false);
+        if (previous != null) {
+            previous.invalidate();
+        }
+        HttpSession session = request.getSession(true);
+        session.setAttribute(SESSION_USER_KEY, userVO);
+        return session;
     }
 
     /**
