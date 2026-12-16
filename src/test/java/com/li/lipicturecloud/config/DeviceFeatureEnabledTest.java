@@ -32,10 +32,13 @@ class DeviceFeatureEnabledTest {
         assertThat(gate.getUrlPatterns()).containsExactly("/device/assets");
     }
 
-    @Test void enablesOnlyExpectedDeviceRoutes() throws Exception {
+    @Test void usesDefaultDeviceSettingsWhenOnlyEnabled() {
         assertThat(properties.maxBodyBytes()).isEqualTo(2097152);
-        assertThat(properties.ingestConcurrency()).isEqualTo(4);
+        assertThat(properties.ingestConcurrency()).isEqualTo(2);
         assertThat(properties.pairingTtl().toSeconds()).isEqualTo(600);
+    }
+
+    @Test void enablesOnlyExpectedDeviceRoutes() throws Exception {
         var api = MockMvcBuilders.webAppContextSetup(context).build();
         api.perform(get("/device/me").accept("application/json")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.message").value("DEVICE_UNAUTHORIZED"));
