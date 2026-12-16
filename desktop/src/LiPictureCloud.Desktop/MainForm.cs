@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using LiPictureCloud.Desktop.Core.Accounts;
+using LiPictureCloud.Desktop.Core.Api;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Shell;
@@ -20,6 +21,9 @@ internal sealed class MainForm : Form
     private readonly Icon windowIcon;
     private readonly Icon trayIcon;
     private BridgeHost? bridge;
+    private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
+    private readonly CancellationTokenSource lifetime = new();
+    private PlatformClient? client;
     private bool exiting;
     private bool everShown;
 
@@ -74,12 +78,37 @@ internal sealed class MainForm : Form
                 e.Handled = true;
                 if (AllowNavigation(e.Uri)) web.Navigate(e.Uri);
             };
-            web.NavigationCompleted += (_, e) =>
+            // A custom Debug URL must never share dev account state or receive device details.
+            bool knownSite = options.Site != SiteKey.Dev || options.SiteOrigin == "http://localhost:5174";
+            AccountCoordinator? accounts = null;
+            SessionProbe? probe = null;
+            PairingFlow? flow = null;
+            if (knownSite)
+            {
+                client = new PlatformClient(options.SiteOrigin);
+                accounts = new AccountCoordinator(paths);
+                flow = new PairingFlow(accounts, client);
+                probe = new SessionProbe(client, async () =>
+                {
+                    var cookies = await web.CookieManager.GetCookiesAsync(options.SiteOrigin + "/api/user/current");
+                    return string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}"));
+                }, log);
+                using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("session-hook.js")!;
+                using var reader = new StreamReader(stream);
+                await web.AddScriptToExecuteOnDocumentCreatedAsync(reader.ReadToEnd()
+                    .Replace("__LP_ORIGIN__", JsonSerializer.Serialize(options.SiteOrigin)));
+                if (IsDisposed || exiting) return;
+            }
+            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, lifetime.Token);
+            web.NavigationCompleted += async (_, e) =>
             {
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     log.Write(DesktopEvent.NavigationFailed, "status", e.WebErrorStatus.ToString());
+                await bridge.RefreshAsync();
             };
-            bridge = new BridgeHost(web, navigation, options, log);
+            Activated += async (_, _) => await bridge.RefreshAsync();
+            probeTimer.Tick += async (_, _) => await bridge.RefreshAsync();
+            probeTimer.Start();
             web.Navigate(options.StartUrl);
         }
         catch (Exception ex)
@@ -187,6 +216,10 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
+            probeTimer.Dispose();
+            if (!lifetime.IsCancellationRequested) lifetime.Cancel();
+            lifetime.Dispose();
+            client?.Dispose();
             tray?.Dispose();
             trayIcon?.Dispose();
             windowIcon?.Dispose();

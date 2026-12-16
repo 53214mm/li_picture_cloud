@@ -30,17 +30,44 @@
       <label>消息类型<select><option>hello</option></select></label>
       <label>参数 JSON<textarea rows="3" spellcheck="false">{}</textarea></label>
       <button id="send">发送</button>
+      <button id="pair">绑定这台电脑</button>
       <pre aria-live="polite">等待发送</pre>
     </section>`
   const get = s => root.querySelector(s)
   const show = text => { get('pre').textContent = text }
-  const receive = e => {
+  let pairId, requestId
+  const receive = async e => {
     try {
       const message = typeof e.data === 'string' ? JSON.parse(e.data) : e.data
+      if (message.type === 'sessionChanged') {
+        requestId = pairId = null
+        return show('登录状态已变化，请重新查询')
+      }
+      if (message.id && message.id !== pairId && message.id !== requestId) return
+      if (pairId && message.id === pairId) {
+        pairId = null
+        if (!message.ok) return show(message.error)
+        const { userCode, deviceName, alreadyPaired } = message.data
+        if (alreadyPaired) return show('已绑定 ' + deviceName)
+        show('正在批准 ' + deviceName)
+        try {
+          const result = await fetch('/api/device/pairings/' + encodeURIComponent(userCode) + '/approve',
+            { method: 'POST', credentials: 'include' })
+          if (!result.ok || (await result.json()).code !== 0) show('批准失败')
+        } catch { show('批准请求失败') }
+        return
+      }
+      if (message.data?.userCode) return
       show(JSON.stringify(message, null, 2))
     } catch { show('无法解析回复') }
   }
   web.addEventListener('message', receive)
+  get('#pair').onclick = () => {
+    if (pairId) return
+    pairId = crypto.randomUUID()
+    show('正在发起绑定…')
+    web.postMessage({ id: pairId, type: 'pair', payload: {} })
+  }
   get('#close').onclick = () => {
     web.removeEventListener('message', receive)
     host.remove()
@@ -50,7 +77,8 @@
     try { payload = JSON.parse(get('textarea').value) }
     catch { show('请检查 JSON 格式'); return }
     show('等待回复…')
-    web.postMessage({ id: crypto.randomUUID(), type: get('select').value, payload })
+    requestId = crypto.randomUUID()
+    web.postMessage({ id: requestId, type: get('select').value, payload })
   }
   document.body.append(host)
 })()

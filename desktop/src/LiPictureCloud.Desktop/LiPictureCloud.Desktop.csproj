@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../LiPictureCloud.Desktop.Core/LiPictureCloud.Desktop.Core.csproj" />
     <EmbeddedResource Include="Assets/app.ico" LogicalName="app.ico" />
+    <EmbeddedResource Include="Scripts/session-hook.js" LogicalName="session-hook.js" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
