@@ -32,7 +32,8 @@ internal sealed class MainForm : Form
         Size = new Size(1200, 800);
         RestoreBoundsIfVisible();
         Controls.Add(browser);
-        tray = new TrayController(Icon!, ShowFromTray, Exit);
+        var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site);
+        tray = new TrayController(Icon!, ShowFromTray, Exit, autostart, log);
     }
 
     internal async void InitializeBrowser()

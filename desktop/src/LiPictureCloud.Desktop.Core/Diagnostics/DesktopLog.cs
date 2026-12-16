@@ -5,7 +5,8 @@ namespace LiPictureCloud.Desktop.Core.Diagnostics;
 public enum DesktopEvent
 {
     Started, BackgroundStarted, StartFailed, Activated, Hidden, Exit, WindowStateFailed,
-    ExternalOpened, ExternalFailed, NavigationBlocked, NavigationFailed, InstanceFailed
+    ExternalOpened, ExternalFailed, NavigationBlocked, NavigationFailed, InstanceFailed,
+    AutostartFailed, AutostartEnabled, AutostartDisabled
 }
 
 public sealed class DesktopLog(string directory)

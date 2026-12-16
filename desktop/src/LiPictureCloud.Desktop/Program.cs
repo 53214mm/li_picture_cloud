@@ -49,7 +49,9 @@ internal static class Program
         });
         if (!options.Background) form.Show();
         form.BeginInvoke(form.InitializeBrowser);
-        using var context = new ApplicationContext(form);
+        // Application.Run automatically shows a context's MainForm, even for --background.
+        using var context = new ApplicationContext();
+        form.FormClosed += (_, _) => context.ExitThread();
         Application.Run(context);
         log.Write(DesktopEvent.Exit);
     }
