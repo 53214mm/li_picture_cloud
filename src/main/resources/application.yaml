@@ -36,14 +36,24 @@ spring:
       timeout: 5000
       password: ${REDIS_PASSWORD:}
   session:
-    store-type: redis
-    timeout: 2592000          # 30天（秒）
-    cookie:
-      max-age: 2592000        # 同样30天，与timeout保持同步
+    timeout: 30d             # 服务端会话空闲 30 天后过期
 server:
   port: 8124
   servlet:
     context-path: /api
+    session:
+      cookie:
+        max-age: 30d         # 从登录起保持 30 天，Cookie 属性由 server.servlet.session 管理
+
+sa-token:
+  timeout: 2592000           # 30 天，单位为秒
+  active-timeout: -1
+  is-share: false            # 每次登录使用独立令牌，退出时只注销当前设备
+  is-read-cookie: true
+  cookie:
+    path: /api
+    http-only: true
+    same-site: Lax
 
 mybatis-plus:
   configuration:

@@ -48,7 +48,7 @@ public interface UserService extends IService<User> {
     /**
      * 用户注销（退出登录）
      * <p>
-     * 清除当前 Session 中的用户信息，使登录态失效。
+     * 作废当前会话，并尝试注销当前设备的 Sa-Token 令牌。
      *
      * @param request HTTP 请求对象，用于获取 Session
      * @return true 表示注销成功
