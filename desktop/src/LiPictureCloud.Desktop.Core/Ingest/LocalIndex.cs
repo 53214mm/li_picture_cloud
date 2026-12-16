@@ -174,5 +174,15 @@ public sealed class LocalIndex : IDisposable
         else Changed?.Invoke();
     }
 
+    public int RetryFailed()
+    {
+        int count = Exec("""
+            UPDATE content SET state='pending', attempts=0, last_error=NULL, next_attempt_at=0
+            WHERE state='failed' AND last_error NOT IN ('BAD_UPLOAD','MODEL_REJECTED','TOO_LARGE','DECODE_ERROR')
+            """);
+        if (count > 0) Changed?.Invoke();
+        return count;
+    }
+
     public void Dispose() { lock (sync) connection.Dispose(); }
 }

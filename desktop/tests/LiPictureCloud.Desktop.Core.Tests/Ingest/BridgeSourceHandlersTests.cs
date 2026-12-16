@@ -102,6 +102,95 @@ public class BridgeSourceHandlersTests : TempFolder
         Assert.Equal(0, starts);
     }
 
+    [Fact] public async Task PauseCallsPatchThenStopsQueue()
+    {
+        await LoginAsync();
+        var source = new ControlStub(api);
+        var controls = new SourceControls(accounts, api, () => source);
+        await controls.SetPausedAsync(true);
+        Assert.Equal(["PAUSED", "pause"], api.Calls);
+        Assert.Equal("PAUSED", controls.Status().SourceStatus);
+        await controls.SetPausedAsync(false);
+        Assert.Equal(["PAUSED", "pause", "ACTIVE", "resume"], api.Calls);
+        Assert.Equal("ACTIVE", controls.Status().SourceStatus);
+    }
+
+    [Fact] public async Task PauseIndexesNewImageAndResumeUploadsIt()
+    {
+        await LoginAsync();
+        api.Source = new(3, chosen, "ACTIVE", 0);
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        await using var runner = new SourceRunner(paths, accounts.Credential!, api, new ImagePreparer());
+        await runner.StartAsync();
+        var controls = new SourceControls(accounts, api, () => runner);
+        await controls.SetPausedAsync(true);
+        using (var image = new System.Drawing.Bitmap(140, 90))
+            image.Save(Path.Combine(chosen,"example.png"), System.Drawing.Imaging.ImageFormat.Png);
+        for (int i = 0; i < 100 && controls.Status().Pending == 0; i++) await Task.Delay(100);
+        Assert.Equal(1, controls.Status().Pending);
+        Assert.Equal(0, api.Uploads);
+        await controls.SetPausedAsync(false);
+        for (int i = 0; i < 100 && controls.Status().Ready == 0; i++) await Task.Delay(100);
+        Assert.Equal(1, controls.Status().Ready);
+        Assert.Equal(1, api.Uploads);
+        Assert.Equal(0, controls.Status().Pending);
+    }
+
+    [Fact] public async Task RevocationClearsVisibleCountsAndSignalsBridge()
+    {
+        await LoginAsync();
+        api.Source = new(3, chosen, "ACTIVE", 0);
+        FileAt("images/item.png");
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        var revoked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Upload = (_, _) => throw new PlatformApiException(HttpStatusCode.Unauthorized, "DEVICE_REVOKED");
+        await using var runner = new SourceRunner(paths, accounts.Credential!, api, api);
+        var controls = new SourceControls(accounts, api, () => runner);
+        runner.Changed += () => { if (runner.Stopped) revoked.TrySetResult(); };
+        await runner.StartAsync();
+        await revoked.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Null(controls.Status().Root);
+    }
+
+    [Fact] public async Task ExpiredSessionDoesNotExposeSourceOrCounts()
+    {
+        await LoginAsync();
+        var source = new ControlStub(api);
+        var controls = new SourceControls(accounts, api, () => source);
+        Assert.Equal("folder", controls.Status().Root);
+        await accounts.RefreshAsync(() => Task.FromResult(new AccountState(null)));
+        Assert.Null(controls.Status().Root);
+        Assert.Equal(0, controls.Status().Ready);
+        Assert.Throws<BridgeError>(() => controls.RetryFailed());
+    }
+
+    [Fact] public void RetryFailedSkipsPermanentErrors()
+    {
+        using var db = new LocalIndex(Root);
+        foreach (var code in new[] { "BAD_UPLOAD", "MODEL_REJECTED", "TOO_LARGE", "DECODE_ERROR", "TIMEOUT" })
+        {
+            db.Record(code, 5, 1, code, 1);
+            db.Fail(code, code, 3);
+        }
+        Assert.Equal(1, db.RetryFailed());
+        Assert.Equal(0, db.Find("TIMEOUT")!.Attempts);
+        Assert.Equal(new IndexCounts(0,1,4), db.Counts());
+    }
+
+    private sealed class ControlStub(FakeDevice api) : ISourceControl
+    {
+        public string? Status { get; private set; } = "ACTIVE";
+        public string Root => "folder";
+        public bool Stopped => false;
+        public IndexCounts Counts => new(1, 2, 3);
+        public bool Scanning => false;
+        public long QuotaUntil => 0;
+        public bool OcrUnavailable => false;
+        public int RetryFailed() => 1;
+        public void Pause() { api.Calls.Add("pause"); Status = "PAUSED"; }
+        public void Resume() { api.Calls.Add("resume"); Status = "ACTIVE"; }
+    }
+
     [Fact] public async Task PageCannotSubstitutePathOrReuseAnotherAccountsSelection()
     {
         await LoginAsync();

@@ -1,4 +1,5 @@
 using LiPictureCloud.Desktop.Core.Diagnostics;
+using LiPictureCloud.Desktop.Core.Ingest;
 using LiPictureCloud.Desktop.Core.Shell;
 
 namespace LiPictureCloud.Desktop;
@@ -45,6 +46,27 @@ internal sealed class TrayController : IDisposable
                 if (toggle) MessageBox.Show("无法更改登录启动设置，请检查当前账号的权限。", "LiPictureCloud");
             }
         }
+    }
+
+    internal void AttachSource(SourceControls controls, CancellationToken lifetime, DesktopLog log)
+    {
+        var toggle = new ToolStripMenuItem("暂停自动整理") { Enabled = false };
+        menu.Items.Insert(2, toggle);
+        menu.Opening += (_, _) =>
+        {
+            toggle.Enabled = controls.CanToggle;
+            toggle.Text = controls.Paused ? "继续自动整理" : "暂停自动整理";
+        };
+        toggle.Click += async (_, _) =>
+        {
+            try { await controls.SetPausedAsync(!controls.Paused, lifetime); }
+            catch (Exception ex)
+            {
+                if (lifetime.IsCancellationRequested) return;
+                log.Failure(DesktopEvent.HandlerFailed, ex);
+                MessageBox.Show("更改自动整理状态失败，请稍后重试。", "LiPictureCloud");
+            }
+        };
     }
 
 #if DEBUG

@@ -35,6 +35,13 @@
       <p id="estimate" style="overflow-wrap:anywhere"></p>
       <label><input type="checkbox" id="auto">登录 Windows 后自动启动</label>
       <button id="enable" disabled>确认开启</button>
+      <div>
+        <button data-action="pause">暂停</button>
+        <button data-action="resume">恢复</button>
+        <button data-action="status">查看状态</button>
+        <button data-action="retryFailed">重试失败项</button>
+      </div>
+      <p id="counts" aria-live="polite"></p>
       <pre aria-live="polite">等待发送</pre>
     </section>`
   const get = s => root.querySelector(s)
@@ -49,9 +56,18 @@
     try {
       const message = typeof e.data === 'string' ? JSON.parse(e.data) : e.data
       if (message.type === 'sessionChanged') {
+        get('#counts').textContent = ''
         clearSelection()
         requestId = pairId = null
         return show('登录状态已变化，请重新查询')
+      }
+      if (message.type === 'statusChanged') {
+        const s = message.payload
+        get('#counts').textContent = s.sourceStatus
+          ? [s.sourceStatus, '已整理 ' + s.ready, '待处理 ' + s.pending, '失败 ' + s.failed,
+            s.scanning && '扫描中', s.error, s.quotaPausedUntil].filter(Boolean).join(' · ')
+          : '未开启'
+        return
       }
       if (pickId && message.id === pickId) {
         pickId = null
@@ -83,6 +99,12 @@
     } catch { show('无法解析回复') }
   }
   web.addEventListener('message', receive)
+  root.querySelectorAll('[data-action]').forEach(button => {
+    button.onclick = () => {
+      requestId = crypto.randomUUID()
+      web.postMessage({ id: requestId, type: button.dataset.action, payload: {} })
+    }
+  })
   get('#pick').onclick = () => {
     clearSelection()
     pickId = crypto.randomUUID()

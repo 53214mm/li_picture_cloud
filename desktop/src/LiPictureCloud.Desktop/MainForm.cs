@@ -23,6 +23,7 @@ internal sealed class MainForm : Form
     private readonly Icon trayIcon;
     private BridgeHost? bridge;
     private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
+    private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 1000 };
     private readonly CancellationTokenSource lifetime = new();
     private PlatformClient? client;
     private SourceSession? sources;
@@ -87,12 +88,15 @@ internal sealed class MainForm : Form
             SessionProbe? probe = null;
             PairingFlow? flow = null;
             SourceHandlers? folders = null;
+            SourceControls? controls = null;
             if (knownSite)
             {
                 client = new PlatformClient(options.SiteOrigin);
                 accounts = new AccountCoordinator(paths);
                 flow = new PairingFlow(accounts, client);
                 sources = new SourceSession(paths, accounts, client, new ImagePreparer());
+                controls = new(accounts, client, () => sources.Current);
+                tray.AttachSource(controls, lifetime.Token, log);
                 folders = new(paths, accounts, client, PickFolder, enabled =>
                 {
                     if (enabled) autostart.Enable();
@@ -109,7 +113,13 @@ internal sealed class MainForm : Form
                     .Replace("__LP_ORIGIN__", JsonSerializer.Serialize(options.SiteOrigin)));
                 if (IsDisposed || exiting) return;
             }
-            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, lifetime.Token);
+            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls, lifetime.Token);
+            if (sources != null)
+            {
+                sources.Changed += bridge.MarkChanged;
+                statusTimer.Tick += (_, _) => bridge.PublishStatus();
+                statusTimer.Start();
+            }
             web.NavigationCompleted += async (_, e) =>
             {
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -237,6 +247,7 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             probeTimer.Dispose();
+            statusTimer.Dispose();
             if (!lifetime.IsCancellationRequested) lifetime.Cancel();
             lifetime.Dispose();
             sources?.Dispose();

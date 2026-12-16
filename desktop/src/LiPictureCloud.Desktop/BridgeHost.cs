@@ -20,9 +20,14 @@ internal sealed class BridgeHost
     private readonly AccountCoordinator? accounts;
     private readonly SessionProbe? probe;
     private readonly CancellationToken lifetime;
+    private readonly SourceControls? controls;
+    private int dirty = 1;
+    private SourceSnapshot? previous;
+    private long lastPush;
 
     internal BridgeHost(CoreWebView2 web, NavigationPolicy policy, DesktopOptions options, DesktopLog log,
-        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders, CancellationToken lifetime)
+        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders,
+        SourceControls? controls, CancellationToken lifetime)
     {
         this.web = web;
         this.policy = policy;
@@ -30,6 +35,7 @@ internal sealed class BridgeHost
         this.accounts = accounts;
         this.probe = probe;
         this.lifetime = lifetime;
+        this.controls = controls;
         dispatcher = new BridgeDispatcher(policy, log);
         dispatcher.Register("hello", _ => Task.FromResult<object?>(new
         {
@@ -38,7 +44,7 @@ internal sealed class BridgeHost
             deviceId = accounts?.Credential?.DeviceId.ToString(),
             boundUserId = accounts?.Credential?.BoundUserId.ToString(),
             deviceName = accounts?.Credential == null ? null : Environment.MachineName,
-            source = (object?)null
+            source = controls?.Status() is { SourceStatus: not null } state ? state : null
         }));
         dispatcher.Register("sessionChanged", async payload =>
         {
@@ -79,10 +85,23 @@ internal sealed class BridgeHost
                 return new { sourceId = id.ToString() };
             });
         }
+        if (controls != null)
+        {
+            dispatcher.Register("status", _ => Task.FromResult<object?>(controls.Status()));
+            dispatcher.Register("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
+            foreach (var action in new[] { "pause", "resume" })
+                dispatcher.Register(action, async _ =>
+                {
+                    await controls.SetPausedAsync(action == "pause", lifetime);
+                    return new { };
+                });
+        }
         web.NavigationStarting += (_, e) =>
         {
             if (e.Cancel) return;
             navigationId = e.NavigationId;
+            previous = null;
+            MarkChanged();
             folders?.ClearSelection();
         };
         web.WebMessageReceived += Receive;
@@ -94,6 +113,24 @@ internal sealed class BridgeHost
         if (accounts == null || probe == null || lifetime.IsCancellationRequested) return;
         try { await accounts.RefreshAsync(probe.ProbeAsync, change); }
         catch (Exception ex) { log.Failure(DesktopEvent.AccountStateFailed, ex); }
+        finally { MarkChanged(); }
+    }
+
+    internal void MarkChanged() => Interlocked.Exchange(ref dirty, 1);
+
+    internal void PublishStatus()
+    {
+        if (controls == null || lifetime.IsCancellationRequested || Environment.TickCount64 - lastPush < 1000) return;
+        if (Interlocked.Exchange(ref dirty, 0) == 0 && previous?.QuotaPausedUntil == null) return;
+        try
+        {
+            var state = controls.Status();
+            if (state == previous || !policy.IsSiteOrigin(web.Source)) return;
+            Push("statusChanged", state);
+            previous = state;
+            lastPush = Environment.TickCount64;
+        }
+        catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
     }
 
     private async Task ObservePairingAsync(Task<long> completion, ulong document)

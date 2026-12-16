@@ -5,7 +5,7 @@ using LiPictureCloud.Desktop.Core.Api;
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
 public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, IDeviceClient client,
-    IImagePreparer preparer) : IAsyncDisposable
+    IImagePreparer preparer) : IAsyncDisposable, ISourceControl
 {
     private readonly CancellationTokenSource lifetime = new();
     private LocalIndex? db;
@@ -24,6 +24,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     public event Action? Changed;
     public event Action? DeviceRevoked;
 
+    public int RetryFailed() => db?.RetryFailed() ?? 0;
     public void Stop() => lifetime.Cancel();
     public void Pause() => SetStatus("PAUSED");
     public void Resume() => SetStatus("ACTIVE");
@@ -47,6 +48,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     private void Revoke()
     {
         Stop();
+        Notify();
         DeviceRevoked?.Invoke();
     }
 
@@ -66,12 +68,14 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     {
                         status = null;
                         Root = null;
+                        Notify();
                         return;
                     }
                     Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.FolderPath));
                     db ??= new LocalIndex(paths.UserDir(credential.BoundUserId));
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
+                    Notify();
                     if (source.Status == "UNAVAILABLE") return;
                     if (!FolderRules.Allowed(Root, Directory.GetParent(paths.Root)!.FullName))
                         throw new RootUnavailableException();
