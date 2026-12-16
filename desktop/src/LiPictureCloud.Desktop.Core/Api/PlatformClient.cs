@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using LiPictureCloud.Desktop.Core.Accounts;
+using LiPictureCloud.Desktop.Core.Ingest;
 
 namespace LiPictureCloud.Desktop.Core.Api;
 
@@ -12,7 +13,16 @@ public interface IPairingClient
     Task<PollResult> PollAsync(string pairingId, string pollSecret, CancellationToken token = default);
 }
 
-public sealed class PlatformClient : IPairingClient, IDisposable
+public interface IDeviceClient
+{
+    Task<DeviceInfo> GetMeAsync(string deviceToken, CancellationToken token);
+    Task<SourceAuthorization> PutSourceAsync(string deviceToken, string path, int count, CancellationToken token);
+    Task PatchSourceAsync(string deviceToken, string status, CancellationToken token);
+    Task<long> UploadAssetAsync(string deviceToken, IndexedContent item, PreparedImage image, CancellationToken token);
+    Task<Dictionary<string,long>> LookupAsync(string deviceToken, string[] hashes, CancellationToken token);
+}
+
+public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
 {
     private readonly HttpClient http;
     private sealed record User(long Id);
@@ -31,7 +41,7 @@ public sealed class PlatformClient : IPairingClient, IDisposable
         })
         {
             BaseAddress = new Uri(origin.TrimEnd('/') + "/api/"),
-            Timeout = TimeSpan.FromSeconds(30)
+            Timeout = TimeSpan.FromSeconds(120)
         };
     }
 
@@ -72,20 +82,86 @@ public sealed class PlatformClient : IPairingClient, IDisposable
         return new PollResult(new DeviceCredential(data.DeviceId, data.DeviceToken, data.BoundUserId));
     }
 
-    private async Task<(HttpStatusCode Status, T Data)> SendAsync<T>(HttpRequestMessage request, CancellationToken token)
+    private static HttpRequestMessage DeviceRequest(HttpMethod method, string route, string deviceToken)
     {
+        var request = new HttpRequestMessage(method, route);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Device", deviceToken);
+        return request;
+    }
+
+    private sealed record Lookup(Dictionary<string,long> Found);
+    private sealed record Result(long AssetId, string Status);
+
+    public async Task<SourceAuthorization> PutSourceAsync(string deviceToken, string path, int count, CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Put, "device/source", deviceToken);
+        request.Content = JsonContent.Create(new { folderPath = path, fileCount = count });
+        return (await SendAsync<SourceAuthorization>(request, token)).Data;
+    }
+
+    public async Task PatchSourceAsync(string deviceToken, string status, CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Patch, "device/source", deviceToken);
+        request.Content = JsonContent.Create(new { status });
+        await SendAsync<object>(request, token);
+    }
+
+    public async Task<Dictionary<string,long>> LookupAsync(string deviceToken, string[] hashes, CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Post, "device/assets/lookup", deviceToken);
+        request.Content = JsonContent.Create(new { hashes });
+        return (await SendAsync<Lookup>(request, token)).Data.Found ?? throw new InvalidDataException();
+    }
+
+    public async Task<long> UploadAssetAsync(string deviceToken, IndexedContent item, PreparedImage image,
+        CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Post, "device/assets", deviceToken);
+        using var bytes = new MemoryStream();
+        using (var json = new Utf8JsonWriter(bytes))
+        {
+            json.WriteStartObject();
+            json.WriteString("contentHash", item.Hash);
+            json.WriteString("fileName", item.FileName);
+            json.WriteString("capturedAt", new DateTime(item.CapturedAt, DateTimeKind.Utc));
+            json.WriteNumber("width", image.Width);
+            json.WriteNumber("height", image.Height);
+            json.WriteString("ocrText", image.OcrText.AsSpan(0, Math.Min(20000, image.OcrText.Length)));
+            json.WriteBase64String("image", image.Jpeg);
+            json.WriteEndObject();
+        }
+        if (bytes.Length > 2097152) throw new PreparationException("TOO_LARGE");
+        request.Content = new ByteArrayContent(bytes.GetBuffer(), 0, (int)bytes.Length);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        var result = (await SendAsync<Result>(request, token, 120)).Data;
+        if (result.Status != "READY" || result.AssetId <= 0) throw new InvalidDataException();
+        return result.AssetId;
+    }
+
+    private async Task<(HttpStatusCode Status, T Data)> SendAsync<T>(HttpRequestMessage request,
+        CancellationToken token, int seconds = 30)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+        token = deadline.Token;
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var response = await http.SendAsync(request, token);
+        if (response.StatusCode == HttpStatusCode.NoContent && request.Method == HttpMethod.Patch)
+            return (response.StatusCode, default!);
+        var retry = response.Headers.RetryAfter?.Delta is TimeSpan delay
+            ? (int?)Math.Clamp(delay.TotalSeconds, 1, 86400) : null;
         ApiResponse<T>? body;
         try { body = await response.Content.ReadFromJsonAsync<ApiResponse<T>>(cancellationToken: token); }
-        catch (JsonException) { throw new PlatformApiException(response.StatusCode, "INVALID_RESPONSE"); }
+        catch (JsonException) { throw new PlatformApiException(response.StatusCode, "INVALID_RESPONSE", retry); }
         if (!response.IsSuccessStatusCode || body?.Code != 0 || body.Data is null)
         {
             var status = body?.Code == 40100 && response.IsSuccessStatusCode
                 ? HttpStatusCode.Unauthorized : response.StatusCode;
             string code = body?.Message is "DEVICE_REVOKED" or "DEVICE_UNAUTHORIZED" or "PAIRING_GONE"
-                or "NOT_LOGGED_IN" or "TOO_MANY_PAIRINGS" ? body.Message : "REQUEST_FAILED";
-            throw new PlatformApiException(status, code);
+                or "NOT_LOGGED_IN" or "TOO_MANY_PAIRINGS" or "SOURCE_EXISTS" or "SOURCE_NOT_ACTIVE"
+                or "BUSY" or "QUOTA_EXCEEDED" or "MODEL_REJECTED" or "BAD_UPLOAD" or "BODY_TOO_LARGE"
+                or "RETRY_LATER" ? body.Message : "REQUEST_FAILED";
+            throw new PlatformApiException(status, code, retry);
         }
         return (response.StatusCode, body.Data);
     }

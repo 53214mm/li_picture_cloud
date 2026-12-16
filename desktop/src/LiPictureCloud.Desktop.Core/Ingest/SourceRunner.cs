@@ -1,0 +1,194 @@
+using System.Net;
+using LiPictureCloud.Desktop.Core.Accounts;
+using LiPictureCloud.Desktop.Core.Api;
+
+namespace LiPictureCloud.Desktop.Core.Ingest;
+
+public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, IDeviceClient client,
+    IImagePreparer preparer) : IAsyncDisposable
+{
+    private readonly CancellationTokenSource lifetime = new();
+    private LocalIndex? db;
+    private FolderWatcher? watcher;
+    private IngestWorker? worker;
+    private Task? loop;
+    private volatile bool refresh;
+    private volatile string? status;
+    public string? Status => status;
+    public string? Root { get; private set; }
+    public bool Scanning { get; private set; }
+    public bool Stopped => lifetime.IsCancellationRequested;
+    public bool OcrUnavailable => worker?.OcrUnavailable == true;
+    public long QuotaUntil => worker?.QuotaUntil ?? 0;
+    public IndexCounts Counts => db?.Counts() ?? new(0, 0, 0);
+    public event Action? Changed;
+    public event Action? DeviceRevoked;
+
+    public void Stop() => lifetime.Cancel();
+    public void Pause() => SetStatus("PAUSED");
+    public void Resume() => SetStatus("ACTIVE");
+
+    private void SetStatus(string value)
+    {
+        status = value;
+        if (value == "ACTIVE") worker?.Resume();
+        else worker?.Pause();
+        db?.SetMeta("sourceStatus", value);
+        Changed?.Invoke();
+    }
+
+    public async Task StartAsync()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        loop = Task.Run(() => RunAsync(started, lifetime.Token));
+        await started.Task;
+    }
+
+    private void Revoke()
+    {
+        Stop();
+        DeviceRevoked?.Invoke();
+    }
+
+    private async Task RunAsync(TaskCompletionSource started, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    var me = await client.GetMeAsync(credential.Token, token);
+                    token.ThrowIfCancellationRequested();
+                    if (me.DeviceId != credential.DeviceId || me.BoundUserId != credential.BoundUserId)
+                    { Revoke(); return; }
+                    if (me.Source is not { Status: "ACTIVE" or "PAUSED" or "UNAVAILABLE" } source)
+                    {
+                        status = null;
+                        Root = null;
+                        return;
+                    }
+                    Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.FolderPath));
+                    db ??= new LocalIndex(paths.UserDir(credential.BoundUserId));
+                    db.SetSource(source.Id, Root, source.Status);
+                    status = source.Status;
+                    if (source.Status == "UNAVAILABLE") return;
+                    if (!ImageFiles.SafeRoot(Root)) throw new RootUnavailableException();
+                    try { watcher = new FolderWatcher(Root); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+                    { throw new RootUnavailableException(); }
+                    refresh = false;
+                    worker = new(db, Root, credential.Token, client, preparer);
+                    if (status != "ACTIVE") worker.Pause();
+                    worker.DeviceRevoked += Revoke;
+                    worker.SourceInactive += () => refresh = true;
+                    worker.FileChanged += _ => watcher.RequestScan();
+                    await PumpAsync(new FolderScanner(Root, db), started, token);
+                    if (refresh) continue;
+                }
+                catch (RootUnavailableException)
+                {
+                    SetStatus("UNAVAILABLE");
+                    try { await client.PatchSourceAsync(credential.Token, "UNAVAILABLE", token); return; }
+                    catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { Revoke(); return; }
+                    catch (Exception e) when (Transient(e)) { }
+                }
+                catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+                { Revoke(); return; }
+                catch (Exception e) when (Transient(e)) { }
+                finally
+                {
+                    watcher?.Dispose();
+                    watcher = null;
+                    started.TrySetResult();
+                }
+                await Task.Delay(TimeSpan.FromSeconds(15), token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            SetFaulted();
+        }
+        finally { started.TrySetResult(); }
+    }
+
+    private static bool Transient(Exception e) => e is HttpRequestException or PlatformApiException or
+        OperationCanceledException or InvalidDataException or IOException;
+
+    private void SetFaulted()
+    {
+        status = "UNAVAILABLE";
+        Changed?.Invoke();
+    }
+
+    private async Task PumpAsync(FolderScanner scanner, TaskCompletionSource started, CancellationToken token)
+    {
+        db!.Changed += Notify;
+        using var cycle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<bool[]>? uploads = null;
+        try
+        {
+            await ScanAsync(scanner, token);
+            started.TrySetResult();
+            var changes = watcher!.NextAsync(cycle.Token);
+            while (!token.IsCancellationRequested && !refresh)
+            {
+                if (changes.IsCompleted)
+                {
+                    if (await changes is { } pathsChanged)
+                    {
+                        await Parallel.ForEachAsync(pathsChanged, token,
+                            (path, ct) => new ValueTask(scanner.UpdateAsync(path, ct)));
+                    }
+                    else
+                    {
+                        // Don't race lookup against a claim. Incremental events can run during uploads.
+                        if (uploads != null) await uploads;
+                        uploads = null;
+                        await ScanAsync(scanner, token);
+                    }
+                    changes = watcher.NextAsync(cycle.Token);
+                }
+
+                uploads ??= Task.WhenAll(worker!.StepAsync(cycle.Token), worker.StepAsync(cycle.Token));
+                if (await Task.WhenAny(uploads, changes) == changes) continue;
+                var worked = await uploads;
+                uploads = null;
+                if (!worked.Any(x => x)) await Task.WhenAny(changes, Task.Delay(500, token));
+            }
+        }
+        finally
+        {
+            db.Changed -= Notify;
+            cycle.Cancel();
+            if (uploads != null)
+            {
+                try { await uploads; }
+                catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
+            }
+        }
+    }
+
+    private void Notify() => Changed?.Invoke();
+
+    private async Task ScanAsync(FolderScanner scanner, CancellationToken token)
+    {
+        Scanning = true;
+        Notify();
+        try
+        {
+            await scanner.ScanAsync(token);
+            await StartupReconcile.RunAsync(db!, client, credential.Token, token);
+        }
+        finally { Scanning = false; Notify(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Stop();
+        if (loop != null) await loop;
+        db?.Dispose();
+        lifetime.Dispose();
+    }
+}

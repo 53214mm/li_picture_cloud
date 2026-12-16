@@ -1,0 +1,248 @@
+using System.Net;
+using System.Text.Json;
+using LiPictureCloud.Desktop.Core.Accounts;
+using LiPictureCloud.Desktop.Core.Api;
+using LiPictureCloud.Desktop.Core.Ingest;
+
+namespace LiPictureCloud.Desktop.Core.Tests.Ingest;
+
+internal sealed class FakeDevice : IDeviceClient, IImagePreparer
+{
+    public Func<IndexedContent, CancellationToken, Task<long>> Upload = (_, _) => Task.FromResult(12L);
+    public Func<string, PreparedImage> Prepare = _ => new([1], 4, 5, "");
+    public Func<string[], Dictionary<string,long>> Lookup = _ => [];
+    public DeviceSource? Source;
+    public int Uploads;
+    public List<int> Batches = [];
+    public List<string> Calls = [];
+    public bool Conflict { get; set; }
+
+    public Task<PreparedImage> PrepareAsync(string path, string hash, CancellationToken ct) =>
+        Task.FromResult(Prepare(hash));
+    public Task<long> UploadAssetAsync(string token, IndexedContent item, PreparedImage image, CancellationToken ct)
+    {
+        Interlocked.Increment(ref Uploads);
+        return Upload(item, ct);
+    }
+    public Task<Dictionary<string,long>> LookupAsync(string token, string[] hashes, CancellationToken ct)
+    {
+        Batches.Add(hashes.Length);
+        return Task.FromResult(Lookup(hashes));
+    }
+    public Task<DeviceInfo> GetMeAsync(string token, CancellationToken ct) => Task.FromResult(new DeviceInfo(1, "test", 7, Source));
+    public Task<SourceAuthorization> PutSourceAsync(string token, string path, int count, CancellationToken ct)
+    {
+        Calls.Add("PUT");
+        if (Conflict) throw new PlatformApiException(HttpStatusCode.Conflict, "SOURCE_EXISTS");
+        Source = new(3, path, "ACTIVE", 0);
+        return Task.FromResult(new SourceAuthorization(3, "ACTIVE", false));
+    }
+    public Task PatchSourceAsync(string token, string status, CancellationToken ct)
+    {
+        Calls.Add(status);
+        return Task.CompletedTask;
+    }
+}
+
+public class IngestWorkerTests : TempFolder, IAsyncLifetime
+{
+    private readonly FakeDevice api = new();
+    private readonly LocalIndex db;
+    private readonly IngestWorker worker;
+    private long now = 1000;
+    public IngestWorkerTests()
+    {
+        db = new LocalIndex(Root);
+        worker = new(db, Root, "test", api, api, () => now);
+        Add(1);
+    }
+    private void Add(int n)
+    {
+        FileAt(n + ".jpg");
+        db.Record(n + ".jpg", 3, n, "h" + n, 1);
+    }
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() { db.Dispose(); return Task.CompletedTask; }
+    private void Error(int status, string code) =>
+        api.Upload = (_, _) => throw new PlatformApiException((HttpStatusCode)status, code, 10);
+    [Fact] public async Task UploadsPendingAndMarksReady()
+    {
+        await worker.StepAsync();
+        Assert.Equal(12, db.Find("h1")!.AssetId);
+        Assert.Equal(1, db.Counts().Ready);
+    }
+    [Fact] public async Task AtMostTwoUploadsInFlight()
+    {
+        Add(2); Add(3);
+        var wait = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Upload = (_, _) => wait.Task;
+        var steps = Enumerable.Range(0, 3).Select(_ => worker.StepAsync()).ToArray();
+        Assert.Equal(2, api.Uploads);
+        wait.SetResult(7);
+        await Task.WhenAll(steps);
+        Assert.Equal(3, db.Counts().Ready);
+    }
+    [Fact] public async Task NewestFirst()
+    {
+        Add(2); await worker.StepAsync();
+        Assert.Equal("ready", db.Find("h2")!.State);
+    }
+    [Fact] public async Task BusyRetriesAfterRetryAfterWithoutCountingFailure()
+    {
+        Error(429, "BUSY");
+        await worker.StepAsync();
+        Assert.InRange(db.Find("h1")!.NextAttemptAt, now + 10, now + 13);
+        Assert.Equal(0, db.Find("h1")!.Attempts);
+    }
+    [Fact] public async Task QuotaPausesWholeQueueUntilRetryAfter()
+    {
+        Error(429, "QUOTA_EXCEEDED");
+        await worker.StepAsync();
+        Add(2); now += 9;
+        Assert.False(await worker.StepAsync());
+        now++;
+        Assert.True(await worker.StepAsync());
+    }
+    [Fact] public async Task TransientFailureBacksOffOneFiveThenFails()
+    {
+        Error(503, "RETRY_LATER");
+        await worker.StepAsync();
+        Assert.Equal(now + 60, db.Find("h1")!.NextAttemptAt);
+        now += 60;
+        api.Upload = (_, _) => throw new HttpRequestException();
+        await worker.StepAsync();
+        Assert.Equal(now + 300, db.Find("h1")!.NextAttemptAt);
+        now += 300;
+        api.Upload = (_, _) => throw new TaskCanceledException();
+        await worker.StepAsync();
+        Assert.Equal(3, db.Find("h1")!.Attempts);
+        Assert.Equal("failed", db.Find("h1")!.State);
+    }
+    [Theory, InlineData(400, "BAD_UPLOAD"), InlineData(422, "MODEL_REJECTED")]
+    public async Task BadUploadAndModelRejectedFailImmediately(int status, string code)
+    {
+        Error(status, code);
+        await worker.StepAsync();
+        Assert.Equal(code, db.Find("h1")!.Error);
+        Assert.Equal(1, db.Counts().Failed);
+    }
+    [Fact] public async Task SourceNotActiveStopsQueueAndKeepsPending()
+    {
+        Error(409, "SOURCE_NOT_ACTIVE");
+        await worker.StepAsync();
+        Assert.False(await worker.StepAsync());
+        Assert.Equal("pending", db.Find("h1")!.State);
+    }
+    [Fact] public async Task DeviceRevokedRaisesEvent()
+    {
+        var revoked = false;
+        worker.DeviceRevoked += () => revoked = true;
+        Error(401, "DEVICE_REVOKED");
+        await worker.StepAsync();
+        Assert.True(revoked);
+        Assert.False(await worker.StepAsync());
+    }
+    [Fact] public async Task OneFailureDoesNotBlockOthers()
+    {
+        for (int i = 2; i <= 6; i++) Add(i);
+        api.Prepare = h => h == "h6" ? throw new PreparationException("DECODE_ERROR") : new([1], 1, 1, "");
+        for (int i = 0; i < 6; i++) await worker.StepAsync();
+        Assert.Equal(new IndexCounts(5, 0, 1), db.Counts());
+    }
+    [Fact] public async Task PausedQueueUploadsNothing()
+    {
+        worker.Pause();
+        Add(2); Add(3);
+        Assert.False(await worker.StepAsync());
+        Assert.Equal(0, api.Uploads);
+        Assert.Equal(3, db.Counts().Pending);
+    }
+    [Fact] public async Task OcrUnavailableKeepsPendingAndStops()
+    {
+        api.Prepare = _ => throw new PreparationException("OCR_UNAVAILABLE");
+        await worker.StepAsync();
+        Assert.True(worker.OcrUnavailable);
+        Assert.False(await worker.StepAsync());
+        Assert.Equal(1, db.Counts().Pending);
+    }
+}
+
+public class StartupReconcileTests : TempFolder
+{
+    [Fact] public async Task KnownHashesBecomeReadyWithoutUpload()
+    {
+        using var db = new LocalIndex(Root);
+        db.Record("a", 2, 1, "h", 1);
+        db.Record("b", 2, 1, "g", 1);
+        var api = new FakeDevice { Lookup = _ => new() { ["h"] = 1, ["g"] = 2 } };
+        await StartupReconcile.RunAsync(db, api, "test", default);
+        Assert.Equal(2, db.Counts().Ready);
+        Assert.Equal(0, api.Uploads);
+    }
+    [Fact] public async Task BatchesOfFiveHundred()
+    {
+        using var db = new LocalIndex(Root);
+        for (int i = 0; i < 1200; i++) db.Record(i.ToString(), 2, 1, i.ToString(), 1);
+        var api = new FakeDevice();
+        await StartupReconcile.RunAsync(db, api, "test", default);
+        Assert.Equal([500, 500, 200], api.Batches);
+    }
+}
+
+public class SourceRunnerTests : TempFolder
+{
+    [Fact] public async Task PausingDuringUploadStillIndexesNewFiles()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(Root, "pictures")).FullName;
+        FileAt("pictures/start.png");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new FakeDevice
+        {
+            Source = new(3, root, "ACTIVE", 0),
+            Upload = (_, ct) => { started.TrySetResult(); return release.Task.WaitAsync(ct); }
+        };
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        await using var runner = new SourceRunner(paths, new(1,"test",7), api, api);
+        await runner.StartAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        runner.Pause();
+        FileAt("pictures/added.png", "different");
+        for (int i = 0; i < 60 && runner.Counts.Pending < 2; i++) await Task.Delay(100);
+        Assert.Equal(2, runner.Counts.Pending);
+        Assert.Equal(1, api.Uploads);
+        release.SetResult(9);
+    }
+
+    [Fact] public async Task SwitchingAccountStopsPreviousRunner()
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        var accounts = new AccountCoordinator(paths);
+        var api = new FakeDevice { Source = new(3, Directory.CreateDirectory(Path.Combine(Root,"pictures")).FullName, "ACTIVE", 0) };
+        using var session = new SourceSession(paths, accounts, api, api);
+        await accounts.RefreshAsync(() => Task.FromResult(new AccountState(7)));
+        accounts.Bind(new(1, "test", 7));
+        await session.Settled;
+        var old = Assert.IsType<SourceRunner>(session.Current);
+        var probe = new TaskCompletionSource<AccountState>();
+        var refresh = accounts.RefreshAsync(() => probe.Task, "login");
+        Assert.True(old.Stopped);
+        probe.SetResult(new(8));
+        await refresh;
+        await session.Settled;
+        Assert.Null(session.Current);
+    }
+
+    [Fact] public async Task AdoptsServerSourceAfterReinstall()
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        var api = new FakeDevice { Source = new(3, Directory.CreateDirectory(Path.Combine(Root,"pictures")).FullName, "PAUSED", 0) };
+        FileAt("pictures/added.png");
+        await using var runner = new SourceRunner(paths, new(1,"test",7), api, api);
+        await runner.StartAsync();
+        Assert.Equal("PAUSED", runner.Status);
+        Assert.Equal(1, runner.Counts.Pending);
+        Assert.Equal(0, api.Uploads);
+        Assert.True(File.Exists(Path.Combine(paths.UserDir(7),"index.db")));
+    }
+}

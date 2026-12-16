@@ -22,6 +22,7 @@ public sealed class AccountCoordinator
     public bool PreviewAllowedFor(long userId) => verified && !locked && ActiveUserId == userId;
     public event Action<long>? BackgroundStopped;
     public event Action<long?>? ActiveUserChanged;
+    public event Action<DeviceCredential?>? BackgroundCredentialChanged;
     internal long Generation { get; private set; }
 
     public AccountCoordinator(LocalPaths paths)
@@ -53,6 +54,7 @@ public sealed class AccountCoordinator
         {
             Generation++;
             locked = true;
+            BackgroundCredentialChanged?.Invoke(null);
             logoutPending |= change == "logout";
             Remember(null);
             log.Write(DesktopEvent.SessionChanged);
@@ -76,6 +78,7 @@ public sealed class AccountCoordinator
         locked = logoutPending = false;
         if (changed || wasLocked) Remember(credential?.BoundUserId);
         if (changed) ActiveUserChanged?.Invoke(next);
+        if (changed || wasLocked) BackgroundCredentialChanged?.Invoke(Credential);
         log.Write(verified ? DesktopEvent.SessionVerified :
             next.HasValue ? DesktopEvent.SessionExpiredBackgroundContinues : DesktopEvent.SignedOut);
     }
@@ -86,6 +89,7 @@ public sealed class AccountCoordinator
         store.Save(value.BoundUserId, value);
         credential = value;
         Remember(value.BoundUserId);
+        BackgroundCredentialChanged?.Invoke(value);
     }
 
     private void Remember(long? user)

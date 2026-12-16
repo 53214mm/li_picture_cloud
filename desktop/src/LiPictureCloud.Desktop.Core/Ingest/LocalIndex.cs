@@ -154,5 +154,25 @@ public sealed class LocalIndex : IDisposable
         Changed?.Invoke();
     }
 
+    public List<string> PendingHashes() => Query(
+        "SELECT hash FROM content WHERE state='pending' AND asset_id IS NULL", r => r.GetString(0));
+
+    public void Requeue(IndexedContent item, long next, string? error = null, int? attempts = null)
+    {
+        Exec("UPDATE content SET state='pending',attempts=$1,last_error=$2,next_attempt_at=$3 WHERE hash=$0",
+            item.Hash, attempts ?? item.Attempts, error, next);
+        Changed?.Invoke();
+    }
+
+    public void DiscardOrphan(IndexedContent item)
+    {
+        if (Exec("""
+            DELETE FROM content WHERE hash=$0 AND state='uploading' AND asset_id IS NULL
+                AND NOT EXISTS(SELECT 1 FROM file WHERE hash=$0)
+            """, item.Hash) == 0)
+            Requeue(item, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 5);
+        else Changed?.Invoke();
+    }
+
     public void Dispose() { lock (sync) connection.Dispose(); }
 }
