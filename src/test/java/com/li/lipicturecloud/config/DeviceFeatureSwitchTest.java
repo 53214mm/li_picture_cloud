@@ -20,6 +20,7 @@ class DeviceFeatureSwitchTest {
     @Autowired WebApplicationContext context;
 
     @Test void deviceEndpointsAreAbsentWhenDisabled() throws Exception {
+        assertThat(context.containsBean("deviceIngestGate")).isFalse();
         for (Class<?> type : new Class<?>[]{DevicePairingController.class, DeviceTokenInterceptor.class,
                 DeviceController.class, DeviceManageController.class, DeviceApiAdvice.class})
             assertThat(context.getBeansOfType(type)).isEmpty();

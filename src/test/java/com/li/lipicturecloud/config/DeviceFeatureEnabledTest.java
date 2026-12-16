@@ -1,6 +1,9 @@
 package com.li.lipicturecloud.config;
 
+import com.li.lipicturecloud.application.device.DeviceIngestGate;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.core.Ordered;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -16,6 +19,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DeviceFeatureEnabledTest {
     @Autowired WebApplicationContext context;
     @Autowired DeviceProperties properties;
+    @Autowired FilterRegistrationBean<DeviceIngestGate> gate;
+
+    @Test void gateRunsFirstAndOnlyOnAssets() {
+        assertThat(gate.getOrder()).isEqualTo(Ordered.HIGHEST_PRECEDENCE);
+        assertThat(gate.getUrlPatterns()).containsExactly("/device/assets");
+    }
 
     @Test void enablesOnlyExpectedDeviceRoutes() throws Exception {
         assertThat(properties.maxBodyBytes()).isEqualTo(2097152);
