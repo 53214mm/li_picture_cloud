@@ -72,6 +72,9 @@ springdoc:
     - /actuator/**
 
 app:
+  device:
+    # 桌面端（需求014 起）。关闭时设备相关接口都不注册。
+    enabled: ${APP_DEVICE_ENABLED:false}
   recall:
     # 截图找回总开关（需求013 / 016）。关闭时上传不登记素材、找图接口返回"未开启"。
     enabled: ${RECALL_ENABLED:false}
