@@ -7,17 +7,18 @@ namespace LiPictureCloud.Desktop;
 
 internal static class Program
 {
+#if DEBUG
+    internal const bool IsDebugBuild = true;
+#else
+    internal const bool IsDebugBuild = false;
+#endif
+
     [STAThread]
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-#if DEBUG
-        const bool debug = true;
-#else
-        const bool debug = false;
-#endif
         DesktopOptions options;
-        try { options = DesktopOptions.Parse(args, debug); }
+        try { options = DesktopOptions.Parse(args, IsDebugBuild); }
         catch (ArgumentException ex)
         {
             MessageBox.Show(ex.Message, "LiPictureCloud");

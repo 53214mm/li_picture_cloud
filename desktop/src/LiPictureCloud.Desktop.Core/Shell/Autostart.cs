@@ -33,12 +33,12 @@ public sealed class RegistryRunKey : IRunKey
     }
 }
 
-public sealed class Autostart(IRunKey key, string executable, SiteKey site)
+public sealed class Autostart(IRunKey key, string executable, SiteKey site, bool isDebugBuild = false)
 {
     private readonly string name = site == SiteKey.Prod
         ? "LiPictureCloud" : $"LiPictureCloud.{site.ToString().ToLowerInvariant()}";
     private readonly string command = $"\"{executable}\" --background" +
-        (site == SiteKey.Prod ? "" : $" --site {site.ToString().ToLowerInvariant()}");
+        (site == SiteKey.Prod && !isDebugBuild ? "" : $" --site {site.ToString().ToLowerInvariant()}");
 
     public bool IsEnabled => string.Equals(key.Read(name), command, StringComparison.OrdinalIgnoreCase);
     public void Enable() => key.Write(name, command);

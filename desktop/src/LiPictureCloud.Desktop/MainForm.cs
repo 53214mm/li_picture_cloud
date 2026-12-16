@@ -33,7 +33,8 @@ internal sealed class MainForm : Form
         Size = new Size(1200, 800);
         RestoreBoundsIfVisible();
         Controls.Add(browser);
-        var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site);
+        var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
+            Program.IsDebugBuild);
         tray = new TrayController(Icon!, ShowFromTray, Exit, autostart, log);
 #if DEBUG
         tray.AddPanel(async () =>

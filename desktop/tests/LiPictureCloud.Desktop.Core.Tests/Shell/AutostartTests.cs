@@ -7,6 +7,16 @@ public class AutostartTests
 {
     readonly FakeRunKey key = new();
 
+    [Fact]
+    public void DebugStartupRetainsExplicitProductionSite()
+    {
+        new Autostart(key, @"C:\app.exe", SiteKey.Prod, isDebugBuild: true).Enable();
+        var args = key.Values["LiPictureCloud"].Split('"')[2].Trim().Split(' ');
+        var parsed = DesktopOptions.Parse(args, isDebugBuild: true);
+        Assert.Equal(SiteKey.Prod, parsed.Site);
+        Assert.True(parsed.Background);
+    }
+
     [Fact] public void EnableWritesQuotedPathWithBackgroundFlag()
     {
         new Autostart(key, @"C:\Program Files\LiPictureCloud\LiPictureCloud.exe", SiteKey.Prod).Enable();
