@@ -162,11 +162,16 @@ public class StabilityGateTests : TempFolder
     [Fact] public async Task WaitsUntilFileStopsGrowing()
     {
         var path = FileAt("a");
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        var wait = new StabilityGate().WaitAsync(path);
-        for (int i = 0; i < 5; i++) { await Task.Delay(300); File.AppendAllText(path, "a"); }
-        Assert.True(await wait);
-        Assert.True(timer.Elapsed.TotalSeconds >= 3.5);
+        int elapsed = 0;
+        var gate = new StabilityGate((ms, _) =>
+        {
+            Assert.Equal(500, ms);
+            elapsed += ms;
+            if (elapsed <= 1500) File.AppendAllText(path, "a");
+            return Task.CompletedTask;
+        });
+        Assert.True(await gate.WaitAsync(path));
+        Assert.Equal(1500 + 2000, elapsed);
     }
 
     [Fact] public async Task GivesUpAfterThirtySeconds()
@@ -181,6 +186,7 @@ public class StabilityGateTests : TempFolder
 
 public class FolderWatcherTests : TempFolder
 {
+    [Trait("Category", "FileSystem")]
     [Fact] public async Task NewFileIsReported()
     {
         using var watcher = new FolderWatcher(Root);
@@ -189,6 +195,7 @@ public class FolderWatcherTests : TempFolder
         Assert.Contains(path, (await next.WaitAsync(TimeSpan.FromSeconds(2)))!);
     }
 
+    [Trait("Category", "FileSystem")]
     [Fact] public async Task RenameIsReportedAsNewPath()
     {
         var old = FileAt("old.png");

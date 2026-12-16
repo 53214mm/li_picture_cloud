@@ -132,6 +132,7 @@ public class BridgeSourceHandlersTests : TempFolder
         Assert.Equal("ACTIVE", controls.Status().SourceStatus);
     }
 
+    [Trait("Category", "FileSystem")]
     [Fact] public async Task PauseIndexesNewImageAndResumeUploadsIt()
     {
         await LoginAsync();

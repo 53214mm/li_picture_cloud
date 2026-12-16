@@ -191,6 +191,7 @@ public class StartupReconcileTests : TempFolder
 
 public class SourceRunnerTests : TempFolder
 {
+    [Trait("Category", "FileSystem")]
     [Fact] public async Task PausingDuringUploadStillIndexesNewFiles()
     {
         var root = Directory.CreateDirectory(Path.Combine(Root, "pictures")).FullName;
