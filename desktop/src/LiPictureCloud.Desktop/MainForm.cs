@@ -118,12 +118,16 @@ internal sealed class MainForm : Form
             {
                 sources.Changed += bridge.MarkChanged;
                 bool warned = false;
+                bool unavailable = false;
                 statusTimer.Tick += (_, _) =>
                 {
                     bridge.PublishStatus();
                     bool held = sources.Current?.MassMissing == true;
                     if (held && !warned) tray.Alert("文件夹里大量图片不见了，暂不同步删除");
                     warned = held;
+                    bool offline = sources.Current?.Status == "UNAVAILABLE";
+                    if (offline && !unavailable) tray.Alert("来源暂不可用");
+                    unavailable = offline;
                 };
                 statusTimer.Start();
             }

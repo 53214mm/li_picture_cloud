@@ -5,8 +5,12 @@ using LiPictureCloud.Desktop.Core.Api;
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
 public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, IDeviceClient client,
-    IImagePreparer preparer) : IAsyncDisposable, ISourceControl
+    IImagePreparer preparer, TimeSpan? rootCheck = null, Func<long>? clock = null) : IAsyncDisposable, ISourceControl
 {
+    private readonly TimeSpan rootInterval = rootCheck ?? TimeSpan.FromSeconds(30);
+    private readonly Func<long> now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    public void RequestScan() => watcher?.RequestScan();
+    private bool Available() => FolderRules.Allowed(Root!, Directory.GetParent(paths.Root)!.FullName);
     private readonly CancellationTokenSource lifetime = new();
     private LocalIndex? db;
     private FolderWatcher? watcher;
@@ -77,27 +81,27 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
                     Notify();
-                    if (source.Status == "UNAVAILABLE") return;
-                    if (!FolderRules.Allowed(Root, Directory.GetParent(paths.Root)!.FullName))
-                        throw new RootUnavailableException();
-                    try { watcher = new FolderWatcher(Root); }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-                    { throw new RootUnavailableException(); }
                     refresh = false;
-                    worker = new(db, Root, credential.Token, client, preparer);
-                    if (status != "ACTIVE") worker.Pause();
-                    worker.DeviceRevoked += Revoke;
-                    worker.SourceInactive += () => refresh = true;
-                    worker.FileChanged += _ => watcher.RequestScan();
-                    await PumpAsync(new FolderScanner(Root, db), started, token);
-                    if (refresh) continue;
-                }
-                catch (RootUnavailableException)
-                {
-                    SetStatus("UNAVAILABLE");
-                    try { await client.PatchSourceAsync(credential.Token, "UNAVAILABLE", token); return; }
-                    catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { Revoke(); return; }
-                    catch (Exception e) when (Transient(e)) { }
+                    try
+                    {
+                        if (status == "UNAVAILABLE" || !Available()) throw new RootUnavailableException();
+                        try { watcher = new FolderWatcher(Root); }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+                        { throw new RootUnavailableException(); }
+                        worker = new(db, Root, credential.Token, client, preparer);
+                        if (status != "ACTIVE") worker.Pause();
+                        worker.DeviceRevoked += Revoke;
+                        worker.SourceInactive += () => refresh = true;
+                        worker.FileChanged += _ => RequestScan();
+                        await PumpAsync(new FolderScanner(Root, db, clock: now), started, token);
+                    }
+                    catch (RootUnavailableException)
+                    {
+                        watcher?.Dispose();
+                        watcher = null;
+                        await WaitForRootAsync(started, token);
+                    }
+                    continue;
                 }
                 catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
                 { Revoke(); return; }
@@ -117,6 +121,46 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
             SetFaulted();
         }
         finally { started.TrySetResult(); }
+    }
+
+    private async Task WaitForRootAsync(TaskCompletionSource started, CancellationToken token)
+    {
+        bool report = status != "UNAVAILABLE";
+        if (status is "PAUSED" or "ACTIVE") db!.SetMeta("statusBeforeUnavailable", status);
+        SetStatus("UNAVAILABLE");
+        started.TrySetResult();
+        using var cycle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var deletes = DeleteLoopAsync(cycle.Token);
+        try
+        {
+            while (!token.IsCancellationRequested && !refresh && !deletes.IsCompleted)
+            {
+                try
+                {
+                    if (report)
+                    {
+                        await client.PatchSourceAsync(credential.Token, "UNAVAILABLE", token);
+                        report = false;
+                    }
+                    else if (Available())
+                    {
+                        string restore = db!.Meta("statusBeforeUnavailable") == "PAUSED" ? "PAUSED" : "ACTIVE";
+                        await client.PatchSourceAsync(credential.Token, restore, token);
+                        db.RemoveMeta("statusBeforeUnavailable");
+                        return;
+                    }
+                }
+                catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { throw; }
+                catch (Exception e) when (Transient(e)) { }
+                await Task.WhenAny(deletes,Task.Delay(rootInterval, token));
+            }
+        }
+        finally
+        {
+            cycle.Cancel();
+            try { await deletes; }
+            catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
+        }
     }
 
     private static bool Transient(Exception e) => e is HttpRequestException or PlatformApiException or
@@ -161,8 +205,14 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
             await ScanAsync(scanner, token);
             started.TrySetResult();
             var changes = watcher!.NextAsync(cycle.Token);
+            var checkRoot = Task.Delay(rootInterval, cycle.Token);
             while (!token.IsCancellationRequested && !refresh && !deletes.IsCompleted)
             {
+                if (checkRoot.IsCompleted)
+                {
+                    if (!Available()) throw new RootUnavailableException();
+                    checkRoot = Task.Delay(rootInterval, cycle.Token);
+                }
                 if (changes.IsCompleted)
                 {
                     if (await changes is { } pathsChanged)
@@ -184,11 +234,11 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                 }
 
                 uploads ??= Task.WhenAll(worker!.StepAsync(cycle.Token), worker.StepAsync(cycle.Token));
-                if (await Task.WhenAny(uploads, changes) == changes) continue;
+                if (await Task.WhenAny(uploads, changes, checkRoot, deletes) != uploads) continue;
                 var worked = await uploads;
                 uploads = null;
                 if (worked.Any(x => x) && db.HasUntrackedReady) watcher.RequestScan();
-                if (!worked.Any(x => x)) await Task.WhenAny(changes, Task.Delay(500, token));
+                if (!worked.Any(x => x)) await Task.WhenAny(changes, checkRoot, Task.Delay(500, token));
             }
         }
         finally
@@ -205,7 +255,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     private void ScheduleConfirmation()
     {
         if ((db!.HeldUntil ?? db.NextConfirmation) is long due)
-            watcher!.RequestScanAfter(TimeSpan.FromSeconds(Math.Max(1, due - DateTimeOffset.UtcNow.ToUnixTimeSeconds())));
+            watcher!.RequestScanAfter(TimeSpan.FromSeconds(Math.Max(1, due - now())));
     }
 
     private async Task ScanAsync(FolderScanner scanner, CancellationToken token)

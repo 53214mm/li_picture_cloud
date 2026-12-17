@@ -78,6 +78,7 @@ public sealed class LocalIndex : IDisposable
 
     public string? Meta(string key) => Query("SELECT value FROM meta WHERE key=$0", r => r.GetString(0), key).SingleOrDefault();
     public void SetMeta(string key, string value) => Exec("INSERT OR REPLACE INTO meta VALUES($0,$1)", key, value);
+    public void RemoveMeta(string key) => Exec("DELETE FROM meta WHERE key=$0",key);
     public void SetSource(long id, string root, string status)
     {
         lock (sync)

@@ -42,6 +42,7 @@ internal sealed class FakeDevice : IDeviceClient, IImagePreparer
     public Task PatchSourceAsync(string token, string status, CancellationToken ct)
     {
         Calls.Add(status);
+        if (Source != null) Source = Source with { Status = status };
         return Task.CompletedTask;
     }
 }
@@ -193,6 +194,80 @@ public class StartupReconcileTests : TempFolder
 
 public class SourceRunnerTests : TempFolder
 {
+    private static async Task Until(Func<bool> check)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (!check()) await Task.Delay(30,timeout.Token);
+    }
+
+    [Theory]
+    [InlineData("ACTIVE",false)]
+    [InlineData("PAUSED",false)]
+    [InlineData("ACTIVE",true)]
+    public async Task RootRenamedGoesUnavailableAndRecoversWithFullScan(string status,bool remove)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(Root,"images")).FullName;
+        var gone = Path.Combine(Root,"gone");
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev,Root);
+        var api = new FakeDevice { Source = new(3,root,status,0) };
+        int deletes = 0;
+        long now = 100;
+        api.Delete = (_,_) => { Interlocked.Increment(ref deletes); return Task.CompletedTask; };
+        using (var db = new LocalIndex(paths.UserDir(7)))
+        {
+            db.SetSource(3,root,status);
+            for (int i=1; i<=3; i++) FileAt($"images/{i}.png",i.ToString());
+            await new FolderScanner(root,db,delay: (_,_)=>Task.CompletedTask).ScanAndConfirmAsync();
+            foreach (var hash in db.PendingHashes()) db.Ready(hash,12);
+        }
+        await using var runner = new SourceRunner(paths,new(1,"test",7),api,api,
+            rootCheck:TimeSpan.FromMilliseconds(50), clock:()=>Interlocked.Read(ref now));
+        await runner.StartAsync();
+        Directory.Move(root,gone);
+        await Until(()=>api.Source?.Status=="UNAVAILABLE");
+        Assert.Equal("UNAVAILABLE",runner.Status);
+        using var read = new LocalIndex(paths.UserDir(7));
+        var round = read.ScanRound;
+        Assert.Equal(3,read.Counts().Ready);
+        Assert.Null(read.NextConfirmation);
+        if (remove) File.Delete(Path.Combine(gone,"1.png"));
+        Directory.Move(gone,root);
+        await Until(()=>runner.Status==status && read.ScanRound>round && !runner.Scanning);
+        Assert.Equal(new[]{"UNAVAILABLE",status},api.Calls);
+        Assert.Null(read.Meta("statusBeforeUnavailable"));
+        Assert.Equal(0,deletes);
+        if (!remove) { Assert.Null(read.NextConfirmation); return; }
+        Assert.Equal(131,read.NextConfirmation);
+        Interlocked.Add(ref now,31);
+        runner.RequestScan();
+        await Until(()=>Volatile.Read(ref deletes)==1 && runner.Counts.Ready==2);
+    }
+
+    [Fact] public async Task StartupWithUnavailableSourceStillSendsConfirmedDeletionAndRecovers()
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev,Root);
+        var root = Path.Combine(Root,"missing");
+        using (var db = new LocalIndex(paths.UserDir(7)))
+        {
+            db.SetSource(3,root,"UNAVAILABLE");
+            db.SetMeta("statusBeforeUnavailable","PAUSED");
+            DeletionWorkerTests.Seed(db);
+        }
+        var signal = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new FakeDevice
+        {
+            Source = new(3,root,"UNAVAILABLE",0),
+            Delete = (id,_)=>{ signal.TrySetResult(id); return Task.CompletedTask; }
+        };
+        await using var runner = new SourceRunner(paths,new(1,"test",7),api,api,rootCheck:TimeSpan.FromMilliseconds(50));
+        await runner.StartAsync();
+        Assert.Equal(42,await signal.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(api.Calls);
+        Directory.CreateDirectory(root);
+        await Until(()=>runner.Status=="PAUSED");
+        Assert.Equal(["PAUSED"],api.Calls);
+    }
+
     [Fact] public async Task PausedSourceStillSyncsDeletion()
     {
         var paths = new LocalPaths(Core.Config.SiteKey.Dev,Root);
