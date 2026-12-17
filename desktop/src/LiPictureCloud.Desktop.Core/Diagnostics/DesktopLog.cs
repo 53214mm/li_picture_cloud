@@ -64,6 +64,19 @@ public sealed class DesktopLog(string directory)
         }
     }
 
+    private readonly Dictionary<string,long> previewFailures = [];
+    internal void PreviewFailed(bool thumb, string reason)
+    {
+        if (reason is not ("account" or "source" or "root" or "missing" or "changed" or "format" or "decode")) return;
+        lock (gate)
+        {
+            long now = Environment.TickCount64;
+            if (previewFailures.TryGetValue(reason,out var last) && now-last < 60000) return;
+            previewFailures[reason] = now;
+            Append("preview_failed", $" kind={(thumb ? "thumb" : "original")} reason={reason}");
+        }
+    }
+
     public void ConfirmationDeferralExpired(int count) =>
         Append("confirm_deferral_expired", FormattableString.Invariant($" count={count}"));
 

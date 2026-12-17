@@ -2,6 +2,8 @@ using Microsoft.Data.Sqlite;
 
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
+public sealed record LocalCopy(string Relative, long Size, long Mtime);
+public sealed record LocalAsset(string Hash, List<LocalCopy> Copies);
 public record IndexCounts(int Ready, int Pending, int Failed);
 public enum ScanOutcome { Held, Removed }
 public record IndexedContent(string Hash, string State, int Attempts, string? Error, long NextAttemptAt,
@@ -121,6 +123,32 @@ public sealed class LocalIndex : IDisposable
             return ScanOutcome.Removed;
         }
     }
+    public LocalAsset? FindReady(long assetId)
+    {
+        var rows = Query("""
+            SELECT c.hash,f.path,f.size,f.mtime FROM content c JOIN file f ON c.hash=f.hash
+            WHERE c.asset_id=$0 AND c.state='ready' ORDER BY f.path
+            """, r => (Hash:r.GetString(0), Copy:new LocalCopy(r.GetString(1),r.GetInt64(2),r.GetInt64(3))), assetId);
+        if (rows.Count == 0 || rows.Any(r => r.Hash != rows[0].Hash)) return null;
+        return new(rows[0].Hash,rows.Select(r => r.Copy).ToList());
+    }
+
+    // Serialize the final handoff with content deletion, without holding SQLite during decoding.
+    internal bool WhileReady(long id, string hash, string path, Action deliver)
+    {
+        lock (sync)
+        {
+            if (Find(hash) is not { State:"ready", AssetId:long current } || current != id || FileHash(path) != hash)
+                return false;
+            deliver();
+            return true;
+        }
+    }
+
+    // A negative timestamp cannot match FileInfo ticks. A duplicate request need not queue again.
+    internal bool ForceRecheck(string relative,string hash) =>
+        Exec("UPDATE file SET mtime=-1 WHERE path=$0 AND hash=$1 AND mtime<>-1",relative,hash) != 0;
+
     public void RemovePath(string path) => Exec("DELETE FROM file WHERE path=$0", path);
     public bool Touch(string path, long size, long mtime, long round) =>
         Exec("UPDATE file SET seen_scan=$3 WHERE path=$0 AND size=$1 AND mtime=$2", path, size, mtime, round) != 0;

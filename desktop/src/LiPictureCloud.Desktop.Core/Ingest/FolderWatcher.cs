@@ -48,7 +48,7 @@ public sealed class FolderWatcher : IDisposable
     }
 
     private void Changed(object sender, FileSystemEventArgs e) => Queue(e.FullPath);
-    private void Queue(string path)
+    internal void Queue(string path)
     {
         if (!events.Writer.TryWrite(path)) RequestScan();
     }

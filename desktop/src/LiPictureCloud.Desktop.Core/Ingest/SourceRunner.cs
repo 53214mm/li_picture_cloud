@@ -1,5 +1,6 @@
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
+using LiPictureCloud.Desktop.Core.Preview;
 
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
@@ -33,7 +34,24 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     public event Action? DeviceRevoked;
 
     public int RetryFailed() => db?.RetryFailed() ?? 0;
-    public void Stop() => lifetime.Cancel();
+    private volatile PreviewSource? preview;
+    public PreviewSource? Preview => !Stopped && !refresh && status is "ACTIVE" or "PAUSED" or "UNAVAILABLE"
+        ? preview : null;
+    private void InvalidatePreview()
+    {
+        preview?.Invalidate();
+        preview = null;
+    }
+    private void RefreshSource()
+    {
+        InvalidatePreview();
+        refresh = true;
+    }
+    public void Stop()
+    {
+        InvalidatePreview();
+        lifetime.Cancel();
+    }
     public void Pause() => ApplyIntent("PAUSED");
     public void Resume() => ApplyIntent("ACTIVE");
 
@@ -69,6 +87,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     private void ClearSource()
     {
+        InvalidatePreview();
         status = null;
         Root = null;
         SourceId = null;
@@ -96,7 +115,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                 { Revoke(); return; }
                 if (me.Source == null || me.Source.Id != SourceId)
                 {
-                    refresh = true;
+                    RefreshSource();
                     cycle.Cancel();
                     return;
                 }
@@ -105,7 +124,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     SetStatus(me.Source.Status);
                 else
                 {
-                    refresh = true;
+                    RefreshSource();
                     cycle.Cancel();
                     return;
                 }
@@ -158,10 +177,12 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                         ClearSource();
                         db = new LocalIndex(userDir);
                     }
+                    InvalidatePreview();
                     SourceId = source.Id;
                     Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.FolderPath));
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
+                    preview = new(credential,source.Id,Root,db,path => watcher?.Queue(path));
                     Notify();
                     refresh = false;
                     try
@@ -173,7 +194,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                         worker = new(db, Root, credential.Token, client, preparer);
                         if (status != "ACTIVE") worker.Pause();
                         worker.DeviceRevoked += Revoke;
-                        worker.SourceInactive += () => refresh = true;
+                        worker.SourceInactive += RefreshSource;
                         worker.FileChanged += _ => RequestScan();
                         var scanner = new FolderScanner(Root, db, clock: now, log: new(paths.Logs));
                         await MonitorCycleAsync(ct => PumpAsync(scanner, started, ct), token);
@@ -259,7 +280,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     {
         var deletions = new DeletionWorker(db!, paths, credential, client);
         deletions.DeviceRevoked += Revoke;
-        deletions.SourceInactive += () => refresh = true;
+        deletions.SourceInactive += RefreshSource;
         using var wake = new SemaphoreSlim(0, 1);
         void Signal()
         {

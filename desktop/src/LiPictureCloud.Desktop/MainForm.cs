@@ -22,6 +22,7 @@ internal sealed class MainForm : Form
     private readonly Icon windowIcon;
     private readonly Icon trayIcon;
     private BridgeHost? bridge;
+    private PreviewHost? preview;
     private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
     private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 1000 };
     private readonly CancellationTokenSource lifetime = new();
@@ -121,6 +122,7 @@ internal sealed class MainForm : Form
                     .Replace("__LP_ORIGIN__", JsonSerializer.Serialize(options.SiteOrigin)));
                 if (IsDisposed || exiting) return;
             }
+            preview = new PreviewHost(web,options.SiteOrigin,accounts,sources,paths);
             bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls, lifetime.Token);
             if (sources != null)
             {
@@ -275,6 +277,7 @@ internal sealed class MainForm : Form
             statusTimer.Dispose();
             if (!lifetime.IsCancellationRequested) lifetime.Cancel();
             lifetime.Dispose();
+            preview?.Dispose();
             sources?.Dispose();
             client?.Dispose();
             tray?.Dispose();

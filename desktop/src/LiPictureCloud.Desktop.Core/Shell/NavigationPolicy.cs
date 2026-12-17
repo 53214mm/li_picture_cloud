@@ -11,6 +11,7 @@ public sealed class NavigationPolicy(string siteOrigin)
 
     public NavigationDecision TopLevel(string url)
     {
+        if (Preview.PreviewRequest.Reserved(url)) return NavigationDecision.Block;
         if (url == "about:blank" || IsSiteOrigin(url)) return NavigationDecision.Allow;
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
             ? NavigationDecision.OpenExternal
