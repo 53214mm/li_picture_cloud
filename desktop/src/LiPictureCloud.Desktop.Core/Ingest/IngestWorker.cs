@@ -100,7 +100,7 @@ public sealed class IngestWorker
     {
         switch (ex.StatusCode)
         {
-            case HttpStatusCode.Unauthorized:
+            case HttpStatusCode.Unauthorized when ex.DeviceRejected:
                 Pause();
                 db.Requeue(item, 0);
                 DeviceRevoked?.Invoke();

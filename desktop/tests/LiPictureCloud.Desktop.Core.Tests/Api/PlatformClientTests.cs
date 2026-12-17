@@ -58,6 +58,16 @@ public class PlatformClientTests
         Assert.Equal(7, (await api.GetMeAsync("fixture")).BoundUserId);
     }
 
+    [Theory]
+    [InlineData("""{"deviceId":5,"boundUserId":7}""")]
+    [InlineData("""{"deviceId":0,"boundUserId":7,"source":null}""")]
+    [InlineData("""{"deviceId":5,"boundUserId":7,"source":{}}""")]
+    public async Task IncompleteMeCannotAuthorizeCleanup(string data)
+    {
+        using var api = Fake(HttpStatusCode.OK, "{\"code\":0,\"data\":" + data + "}");
+        await Assert.ThrowsAsync<InvalidDataException>(()=>api.GetMeAsync("fixture"));
+    }
+
     [Fact]
     public async Task RevokedIsTyped()
     {

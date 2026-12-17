@@ -95,7 +95,7 @@ internal sealed class MainForm : Form
                 accounts = new AccountCoordinator(paths);
                 flow = new PairingFlow(accounts, client);
                 sources = new SourceSession(paths, accounts, client, new ImagePreparer());
-                controls = new(accounts, client, () => sources.Current);
+                controls = new(accounts, client, () => sources.Current, sources);
                 tray.AttachSource(controls, lifetime.Token, log);
                 folders = new(paths, accounts, client, PickFolder, enabled =>
                 {
@@ -117,6 +117,12 @@ internal sealed class MainForm : Form
             if (sources != null)
             {
                 sources.Changed += bridge.MarkChanged;
+                sources.DeviceRevoked += () =>
+                {
+                    if (exiting || IsDisposed) return;
+                    tray.Alert("这台电脑已在别处移除");
+                    bridge.Push("deviceRevoked", null);
+                };
                 bool warned = false;
                 bool unavailable = false;
                 statusTimer.Tick += (_, _) =>

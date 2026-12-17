@@ -31,7 +31,17 @@ internal sealed class FakeDevice : IDeviceClient, IImagePreparer
         Batches.Add(hashes.Length);
         return Task.FromResult(Lookup(hashes));
     }
-    public Task<DeviceInfo> GetMeAsync(string token, CancellationToken ct) => Task.FromResult(new DeviceInfo(1, "test", 7, Source));
+    public Func<CancellationToken,Task<DeviceInfo>>? Me;
+    public Func<CancellationToken,Task>? Remove;
+    public Task<DeviceInfo> GetMeAsync(string token, CancellationToken ct) =>
+        Me?.Invoke(ct) ?? Task.FromResult(new DeviceInfo(1, "test", 7, Source));
+    public Task DeleteSourceAsync(string token,CancellationToken ct)
+    {
+        Calls.Add("DELETE");
+        if (Remove != null) return Remove(ct);
+        Source = null;
+        return Task.CompletedTask;
+    }
     public Task<SourceAuthorization> PutSourceAsync(string token, string path, int count, CancellationToken ct)
     {
         Calls.Add("PUT");
@@ -194,6 +204,43 @@ public class StartupReconcileTests : TempFolder
 
 public class SourceRunnerTests : TempFolder
 {
+    [Theory]
+    [InlineData("401")]
+    [InlineData("mismatch")]
+    [InlineData("missing")]
+    [InlineData("pause")]
+    [InlineData("offline")]
+    [InlineData("replace")]
+    public async Task PeriodicMeDetectsChanges(string change)
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev, Root);
+        string root = Path.Combine(Root,"images");
+        if (change != "offline") Directory.CreateDirectory(root);
+        var initial = new DeviceSource(3,root,change=="offline"?"UNAVAILABLE":"ACTIVE",0);
+        int calls = 0;
+        var api = new FakeDevice { Source = initial };
+        api.Me = _=>
+        {
+            if (Interlocked.Increment(ref calls)==1) return Task.FromResult(new DeviceInfo(1,"test",7,initial));
+            if (change is "401" or "offline") throw new PlatformApiException(HttpStatusCode.Unauthorized,"DEVICE_REVOKED");
+            return Task.FromResult(new DeviceInfo(1,"test",change=="mismatch"?8:7,change switch
+            {
+                "missing" => null,
+                "replace" => initial with { Id=5 },
+                _ => initial with { Status="PAUSED" }
+            }));
+        };
+        int revoked = 0;
+        await using var runner = new SourceRunner(paths,new(1,"test",7),api,api,meInterval:TimeSpan.FromMilliseconds(100));
+        runner.DeviceRevoked += ()=>Interlocked.Increment(ref revoked);
+        await runner.StartAsync();
+        if (change=="missing")
+            await Until(()=>calls>=2 && runner.Status==null && !File.Exists(Path.Combine(paths.UserDir(7),"index.db")));
+        else if (change=="pause") await Until(()=>runner.Status=="PAUSED");
+        else if (change=="replace") await Until(()=>runner.SourceId==5);
+        else await Until(()=>revoked==1);
+    }
+
     private static async Task Until(Func<bool> check)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -266,6 +313,23 @@ public class SourceRunnerTests : TempFolder
         Directory.CreateDirectory(root);
         await Until(()=>runner.Status=="PAUSED");
         Assert.Equal(["PAUSED"],api.Calls);
+    }
+
+    [Fact] public async Task PauseReplyWhileDisconnectedRetainsIntentForRecovery()
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev,Root);
+        var root = Directory.CreateDirectory(Path.Combine(Root,"images")).FullName;
+        var api = new FakeDevice { Source = new(3,root,"ACTIVE",0) };
+        await using var runner = new SourceRunner(paths,new(1,"test",7),api,api,rootCheck:TimeSpan.FromMilliseconds(50));
+        await runner.StartAsync();
+        var away = Path.Combine(Root,"gone");
+        Directory.Move(root,away);
+        await Until(()=>api.Source?.Status=="UNAVAILABLE");
+        runner.Pause();
+        Assert.Equal("UNAVAILABLE",runner.Status);
+        Directory.Move(away,root);
+        await Until(()=>runner.Status=="PAUSED");
+        Assert.Equal("PAUSED",api.Source!.Status);
     }
 
     [Fact] public async Task PausedSourceStillSyncsDeletion()

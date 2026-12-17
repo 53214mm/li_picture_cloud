@@ -40,6 +40,7 @@
         <button data-action="resume">恢复</button>
         <button data-action="status">查看状态</button>
         <button data-action="retryFailed">重试失败项</button>
+        <button data-action="removeSource">移除文件夹</button>
       </div>
       <p id="counts" aria-live="polite"></p>
       <pre aria-live="polite">等待发送</pre>
@@ -101,6 +102,7 @@
   web.addEventListener('message', receive)
   root.querySelectorAll('[data-action]').forEach(button => {
     button.onclick = () => {
+      if (button.dataset.action === 'removeSource' && !confirm('移除文件夹并清除其整理记录？本机原文件会保留。')) return
       requestId = crypto.randomUUID()
       web.postMessage({ id: requestId, type: button.dataset.action, payload: {} })
     }

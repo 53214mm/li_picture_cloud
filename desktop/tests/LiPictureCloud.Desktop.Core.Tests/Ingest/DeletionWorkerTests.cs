@@ -78,6 +78,19 @@ public class DeletionWorkerTests : TempFolder
         Assert.Equal("deleting",db.Find("old")!.State);
     }
 
+    [Fact] public async Task ProxyUnauthorizedDoesNotWipeLocalData()
+    {
+        using var db = new LocalIndex(Root);
+        Seed(db);
+        var api = new FakeDevice { Delete = (_,_) => throw new PlatformApiException(HttpStatusCode.Unauthorized,"INVALID_RESPONSE") };
+        var worker = new DeletionWorker(db,Paths,credential,api);
+        bool revoked = false;
+        worker.DeviceRevoked += ()=>revoked = true;
+        await worker.StepAsync();
+        Assert.False(revoked);
+        Assert.Equal(1,db.Find("old")!.Attempts);
+    }
+
     [Fact] public async Task RunsWhilePausedAndQuotaExhausted()
     {
         using var db = new LocalIndex(Root);

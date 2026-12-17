@@ -26,7 +26,8 @@ public sealed record SourceSnapshot(string? SourceStatus = null, string? Root = 
     public override string ToString() => "SourceSnapshot[redacted]";
 }
 
-public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient api, Func<ISourceControl?> current)
+public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient api, Func<ISourceControl?> current,
+    SourceSession? session = null)
 {
     private bool updating;
     private ISourceControl? Visible => accounts.Credential is { } credential &&
@@ -48,17 +49,42 @@ public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient ap
 
     public int RetryFailed() => Visible?.RetryFailed() ?? throw new BridgeError("SOURCE_NOT_ACTIVE");
 
+    public async Task RemoveSourceAsync(CancellationToken token = default)
+    {
+        if (updating || session == null || Visible is not SourceRunner source ||
+            accounts.Credential is not { } credential || source.SourceId is not long sourceId)
+            throw new BridgeError("SOURCE_NOT_ACTIVE");
+        long generation = accounts.Generation;
+        updating = true;
+        try
+        {
+            await api.DeleteSourceAsync(credential.Token, token);
+            token.ThrowIfCancellationRequested();
+            if (generation != accounts.Generation || credential != accounts.Credential ||
+                !ReferenceEquals(source,Visible) || source.SourceId != sourceId)
+                throw new BridgeError("ACCOUNT_CHANGED");
+            await session.ClearLocalAsync(credential, source);
+        }
+        catch (PlatformApiException e) { throw new BridgeError(e.Code); }
+        catch (Exception e) when (e is HttpRequestException or IOException or UnauthorizedAccessException)
+        { throw new BridgeError("RETRY_LATER"); }
+        finally { updating = false; }
+    }
+
     public async Task SetPausedAsync(bool pause, CancellationToken token = default)
     {
         if (!CanToggle || Visible is not { } source || accounts.Credential is not { } credential)
             throw new BridgeError("SOURCE_NOT_ACTIVE");
         if (Paused == pause) return;
+        long generation = accounts.Generation;
+        long? sourceId = (source as SourceRunner)?.SourceId;
         updating = true;
         try
         {
             await api.PatchSourceAsync(credential.Token, pause ? "PAUSED" : "ACTIVE", token);
             token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(Visible, source)) throw new BridgeError("ACCOUNT_CHANGED");
+            if (!ReferenceEquals(Visible, source) || generation != accounts.Generation ||
+                sourceId != (source as SourceRunner)?.SourceId) throw new BridgeError("ACCOUNT_CHANGED");
             if (pause) source.Pause();
             else source.Resume();
         }

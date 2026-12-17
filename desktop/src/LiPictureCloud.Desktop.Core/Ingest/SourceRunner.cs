@@ -1,12 +1,15 @@
-using System.Net;
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
 
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
 public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, IDeviceClient client,
-    IImagePreparer preparer, TimeSpan? rootCheck = null, Func<long>? clock = null) : IAsyncDisposable, ISourceControl
+    IImagePreparer preparer, TimeSpan? rootCheck = null, Func<long>? clock = null,
+    TimeSpan? meInterval = null) : IAsyncDisposable, ISourceControl
 {
+    private readonly TimeSpan verifyInterval = meInterval ?? TimeSpan.FromMinutes(10);
+    private int revoked;
+    public long? SourceId { get; private set; }
     private readonly TimeSpan rootInterval = rootCheck ?? TimeSpan.FromSeconds(30);
     private readonly Func<long> now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     public void RequestScan() => watcher?.RequestScan();
@@ -31,8 +34,14 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     public int RetryFailed() => db?.RetryFailed() ?? 0;
     public void Stop() => lifetime.Cancel();
-    public void Pause() => SetStatus("PAUSED");
-    public void Resume() => SetStatus("ACTIVE");
+    public void Pause() => ApplyIntent("PAUSED");
+    public void Resume() => ApplyIntent("ACTIVE");
+
+    private void ApplyIntent(string value)
+    {
+        if (status == "UNAVAILABLE") db?.SetMeta("statusBeforeUnavailable", value);
+        else SetStatus(value);
+    }
 
     private void SetStatus(string value)
     {
@@ -52,9 +61,73 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     private void Revoke()
     {
+        if (Interlocked.Exchange(ref revoked, 1) != 0) return;
         Stop();
         Notify();
         DeviceRevoked?.Invoke();
+    }
+
+    private void ClearSource()
+    {
+        status = null;
+        Root = null;
+        SourceId = null;
+        MassMissing = false;
+        worker = null;
+        var previous = db;
+        db = null;
+        previous?.Dispose();
+        new AccountWorkspace(paths, credential.BoundUserId).ClearIndex();
+        Notify();
+    }
+
+    private async Task MonitorAsync(CancellationTokenSource cycle)
+    {
+        var token = cycle.Token;
+        while (!token.IsCancellationRequested)
+        {
+            await Task.Delay(verifyInterval, token);
+            try
+            {
+                var before = status;
+                var me = await client.GetMeAsync(credential.Token, token);
+                token.ThrowIfCancellationRequested();
+                if (me.DeviceId != credential.DeviceId || me.BoundUserId != credential.BoundUserId)
+                { Revoke(); return; }
+                if (me.Source == null || me.Source.Id != SourceId)
+                {
+                    refresh = true;
+                    cycle.Cancel();
+                    return;
+                }
+                if (before != status || me.Source.Status == status) continue;
+                if (status is "ACTIVE" or "PAUSED" && me.Source.Status is "ACTIVE" or "PAUSED")
+                    SetStatus(me.Source.Status);
+                else
+                {
+                    refresh = true;
+                    cycle.Cancel();
+                    return;
+                }
+            }
+            catch (PlatformApiException e) when (e.DeviceRejected)
+            { Revoke(); return; }
+            catch (Exception e) when (Transient(e)) { }
+        }
+    }
+
+    private async Task MonitorCycleAsync(Func<CancellationToken,Task> action, CancellationToken lifetimeToken)
+    {
+        using var cycle = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+        var monitor = MonitorAsync(cycle);
+        try { await action(cycle.Token); }
+        catch (OperationCanceledException) when (refresh && !lifetimeToken.IsCancellationRequested) { }
+        finally
+        {
+            cycle.Cancel();
+            try { await monitor; }
+            catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
+        }
     }
 
     private async Task RunAsync(TaskCompletionSource started, CancellationToken token)
@@ -69,15 +142,24 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     token.ThrowIfCancellationRequested();
                     if (me.DeviceId != credential.DeviceId || me.BoundUserId != credential.BoundUserId)
                     { Revoke(); return; }
-                    if (me.Source is not { Status: "ACTIVE" or "PAUSED" or "UNAVAILABLE" } source)
+                    if (me.Source == null)
                     {
-                        status = null;
-                        Root = null;
-                        Notify();
-                        return;
+                        ClearSource();
+                        started.TrySetResult();
+                        await Task.Delay(verifyInterval, token);
+                        continue;
                     }
+                    if (me.Source is not { Status: "ACTIVE" or "PAUSED" or "UNAVAILABLE", Id: > 0 } source)
+                        throw new InvalidDataException();
+                    var userDir = paths.UserDir(credential.BoundUserId);
+                    db ??= new LocalIndex(userDir);
+                    if (db.Meta("sourceId") is string stored && stored != source.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    {
+                        ClearSource();
+                        db = new LocalIndex(userDir);
+                    }
+                    SourceId = source.Id;
                     Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.FolderPath));
-                    db ??= new LocalIndex(paths.UserDir(credential.BoundUserId));
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
                     Notify();
@@ -93,17 +175,17 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                         worker.DeviceRevoked += Revoke;
                         worker.SourceInactive += () => refresh = true;
                         worker.FileChanged += _ => RequestScan();
-                        await PumpAsync(new FolderScanner(Root, db, clock: now), started, token);
+                        await MonitorCycleAsync(ct => PumpAsync(new FolderScanner(Root, db, clock: now), started, ct), token);
                     }
                     catch (RootUnavailableException)
                     {
                         watcher?.Dispose();
                         watcher = null;
-                        await WaitForRootAsync(started, token);
+                        await MonitorCycleAsync(ct => WaitForRootAsync(started, ct), token);
                     }
                     continue;
                 }
-                catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+                catch (PlatformApiException e) when (e.DeviceRejected)
                 { Revoke(); return; }
                 catch (Exception e) when (Transient(e)) { }
                 finally
@@ -150,7 +232,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                         return;
                     }
                 }
-                catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized) { throw; }
+                catch (PlatformApiException e) when (e.DeviceRejected) { throw; }
                 catch (Exception e) when (Transient(e)) { }
                 await Task.WhenAny(deletes,Task.Delay(rootInterval, token));
             }

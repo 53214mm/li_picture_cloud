@@ -14,6 +14,8 @@ public sealed class SourceSession : IDisposable
     public SourceRunner? Current { get; private set; }
     public Task Settled { get; private set; } = Task.CompletedTask;
     public event Action? Changed;
+    public event Action? DeviceRevoked;
+    private readonly SynchronizationContext? ui = SynchronizationContext.Current;
 
     public SourceSession(LocalPaths paths, AccountCoordinator accounts, IDeviceClient client, IImagePreparer preparer)
     {
@@ -27,12 +29,48 @@ public sealed class SourceSession : IDisposable
 
     public void Restart() => Switch(accounts.Credential);
 
+    internal async Task ClearLocalAsync(DeviceCredential device, SourceRunner runner)
+    {
+        if (Current != runner || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
+        Switch(null);
+        var stopped = Settled;
+        await stopped;
+        // An intervening login or re-pair owns the directory now.
+        if (Settled != stopped || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
+        try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
+        finally { Restart(); }
+    }
+
+    private async Task OnRevokedAsync(SourceRunner runner, DeviceCredential device)
+    {
+        if (Current != runner || accounts.Credential != device) return;
+        Switch(null);
+        var stopped = Settled;
+        await stopped;
+        if (Settled != stopped || accounts.Credential != device) return;
+        accounts.Forget(device.BoundUserId);
+        try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            new Diagnostics.DesktopLog(paths.Logs).Failure(Diagnostics.DesktopEvent.AccountStateFailed, e);
+        }
+        DeviceRevoked?.Invoke();
+    }
+
     private void Switch(DeviceCredential? credential)
     {
         var old = Current;
         old?.Stop();
         Current = credential == null ? null : new(paths, credential, client, preparer);
-        if (Current != null) Current.Changed += Notify;
+        if (Current is { } runner && credential != null)
+        {
+            runner.Changed += Notify;
+            runner.DeviceRevoked += () =>
+            {
+                if (ui != null) ui.Post(state => _ = OnRevokedAsync(runner, credential), null);
+                else _ = Task.Run(() => OnRevokedAsync(runner, credential));
+            };
+        }
         Settled = TransitionAsync(Settled, old, Current);
         Notify();
     }

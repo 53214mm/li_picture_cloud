@@ -87,6 +87,12 @@ internal sealed class BridgeHost
         }
         if (controls != null)
         {
+            dispatcher.Register("removeSource", async _ =>
+            {
+                await controls.RemoveSourceAsync(lifetime);
+                MarkChanged();
+                return new { };
+            });
             dispatcher.Register("status", _ => Task.FromResult<object?>(controls.Status()));
             dispatcher.Register("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
             foreach (var action in new[] { "pause", "resume" })

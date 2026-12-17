@@ -16,6 +16,7 @@ public interface IPairingClient
 public interface IDeviceClient
 {
     Task DeleteAssetAsync(string deviceToken, long assetId, CancellationToken token);
+    Task DeleteSourceAsync(string deviceToken, CancellationToken token);
     Task<DeviceInfo> GetMeAsync(string deviceToken, CancellationToken token);
     Task<SourceAuthorization> PutSourceAsync(string deviceToken, string path, int count, CancellationToken token);
     Task PatchSourceAsync(string deviceToken, string status, CancellationToken token);
@@ -62,7 +63,19 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "device/me");
         request.Headers.Authorization = new AuthenticationHeaderValue("Device", deviceToken);
-        return (await SendAsync<DeviceInfo>(request, token)).Data;
+        var data = (await SendAsync<JsonElement>(request, token)).Data;
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("source", out _))
+            throw new InvalidDataException();
+        try
+        {
+            var me = data.Deserialize<DeviceInfo>(JsonSerializerOptions.Web);
+            if (me is not { DeviceId: > 0, BoundUserId: > 0 } || me.Source is { } source &&
+                (source.Id <= 0 || string.IsNullOrWhiteSpace(source.FolderPath) ||
+                 source.Status is not ("ACTIVE" or "PAUSED" or "UNAVAILABLE")))
+                throw new InvalidDataException();
+            return me;
+        }
+        catch (JsonException e) { throw new InvalidDataException("Invalid device response", e); }
     }
 
     public async Task<PairingTicket> CreateAsync(string deviceName, CancellationToken token = default)
@@ -98,6 +111,12 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         using var request = DeviceRequest(HttpMethod.Put, "device/source", deviceToken);
         request.Content = JsonContent.Create(new { folderPath = path, fileCount = count });
         return (await SendAsync<SourceAuthorization>(request, token)).Data;
+    }
+
+    public async Task DeleteSourceAsync(string deviceToken, CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Delete, "device/source", deviceToken);
+        await SendAsync<object>(request, token, 60);
     }
 
     public async Task DeleteAssetAsync(string deviceToken, long assetId, CancellationToken token)

@@ -83,6 +83,18 @@ public sealed class AccountCoordinator
             next.HasValue ? DesktopEvent.SessionExpiredBackgroundContinues : DesktopEvent.SignedOut);
     }
 
+    public void Forget(long userId)
+    {
+        if (Credential?.BoundUserId != userId) return;
+        credential = null;
+        Generation++;
+        Remember(null);
+        try { store.Delete(userId); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { log.Failure(DesktopEvent.AccountStateFailed, e); }
+        BackgroundCredentialChanged?.Invoke(null);
+    }
+
     public void Bind(DeviceCredential value)
     {
         if (!PreviewAllowedFor(value.BoundUserId)) throw new InvalidOperationException();

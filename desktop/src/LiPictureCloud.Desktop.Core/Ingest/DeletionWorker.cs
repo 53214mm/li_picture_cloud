@@ -17,7 +17,7 @@ public sealed class DeletionWorker(LocalIndex db, LocalPaths paths, DeviceCreden
         token.ThrowIfCancellationRequested();
         if (db.ClaimDeletion(now()) is not { AssetId: long id } item) return false;
         try { await client.DeleteAssetAsync(credential.Token, id, token); }
-        catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+        catch (PlatformApiException e) when (e.DeviceRejected)
         {
             DeviceRevoked?.Invoke();
             return false;
