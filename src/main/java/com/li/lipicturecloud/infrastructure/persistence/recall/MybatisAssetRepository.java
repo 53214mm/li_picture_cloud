@@ -411,4 +411,38 @@ public class MybatisAssetRepository implements AssetRepository {
         segments.delete(new QueryWrapper<AssetSegmentEntity>().in("assetId", deviceIds));
         return assets.delete(new QueryWrapper<AssetEntity>().eq("origin", "DEVICE").in("id", deviceIds));
     }
+
+    @Override
+    public List<DeviceAssetRef> staleDeviceProcessing(Instant before, int limit) {
+        if (limit <= 0) return List.of();
+        return deviceRefs(new QueryWrapper<AssetEntity>().eq("status", "PROCESSING")
+                .lt("updateTime", Date.from(before)).orderByAsc("id").last("LIMIT " + limit));
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean deleteStaleDeviceProcessing(long assetId, Instant before,
+                                               java.util.function.Consumer<List<Long>> removeIndex) {
+        // Recheck under the row lock before touching the index. The candidate may now be READY.
+        var locked = assets.selectOne(new QueryWrapper<AssetEntity>().select("id").eq("id", assetId)
+                .eq("origin", "DEVICE").eq("status", "PROCESSING").lt("updateTime", Date.from(before))
+                .last("FOR UPDATE"));
+        if (locked == null) return false;
+        var ids = segments.selectList(new QueryWrapper<AssetSegmentEntity>().select("id").eq("assetId", assetId))
+                .stream().map(AssetSegmentEntity::getId).toList();
+        removeIndex.accept(ids);
+        return deleteDeviceAssets(List.of(assetId)) == 1;
+    }
+
+    @Override
+    public Set<Long> existingSegmentIds(Collection<Long> ids) {
+        if (ids.isEmpty()) return Set.of();
+        return segments.selectList(new QueryWrapper<AssetSegmentEntity>().select("id").in("id", ids))
+                .stream().map(AssetSegmentEntity::getId).collect(Collectors.toSet());
+    }
+
+    @Override
+    public List<Long> readyDeviceSegmentIdsAfter(long afterId, int limit) {
+        return limit <= 0 ? List.of() : segments.readyDeviceSegmentIdsAfter(afterId, limit);
+    }
 }

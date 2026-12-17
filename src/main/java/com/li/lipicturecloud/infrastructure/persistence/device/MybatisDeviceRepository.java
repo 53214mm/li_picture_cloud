@@ -70,6 +70,16 @@ public class MybatisDeviceRepository implements DeviceRepository {
                 .stream().map(AssetSourceEntity::getId).toList());
     }
 
+    @Override public List<Long> revokedSourcesWithAssets(int limit) {
+        if (limit <= 0) return List.of();
+        return jdbc.queryForList("""
+                SELECT s.id FROM asset_source s
+                WHERE s.status='REVOKED' AND EXISTS
+                    (SELECT 1 FROM asset a WHERE a.origin='DEVICE' AND a.sourceId=s.id)
+                ORDER BY s.id LIMIT ?
+                """, Long.class, limit);
+    }
+
     @Override public boolean lockActiveSource(long sourceId) {
         var row = sources.selectOne(new QueryWrapper<AssetSourceEntity>().select("status")
                 .eq("id", sourceId).last("FOR UPDATE"));

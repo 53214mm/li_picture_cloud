@@ -80,6 +80,19 @@ class DeviceSourceServiceIntegrationTest {
         assertThat(lookup.liveSources(java.util.List.of())).isEmpty();
     }
 
+    @Test void cleanupOnlyFindsRevokedSourcesWithDeviceRows() {
+        long old = service.authorize(device,FOLDER,1).sourceId();
+        jdbc.update("""
+                INSERT INTO asset(id,kind,origin,ownerUserId,sourceId,contentHash,capturedAt,status)
+                VALUES (19,'IMAGE','DEVICE',7,?,?,CURRENT_TIMESTAMP,'READY')
+                """,old,"c".repeat(64));
+        assertThat(devices.revokedSourcesWithAssets(20)).isEmpty();
+        service.revoke(device);
+        service.authorize(device,FOLDER,1);
+        service.revoke(device);
+        assertThat(devices.revokedSourcesWithAssets(20)).containsExactly(old);
+    }
+
     @Test void authorizeCreatesActiveSource() {
         var result = service.authorize(device, FOLDER, 3);
         assertThat(result.adopted()).isFalse();

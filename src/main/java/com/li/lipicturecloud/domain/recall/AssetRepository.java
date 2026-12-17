@@ -87,4 +87,9 @@ public interface AssetRepository {
     List<DeviceAssetRef> deviceAssetRefsOfSource(long sourceId, int limit);
     /** 调用方先删除 PG 索引。仅删除设备素材及其全部段，不限状态。 */
     int deleteDeviceAssets(Collection<Long> assetIds);
+    List<DeviceAssetRef> staleDeviceProcessing(Instant before, int limit);
+    boolean deleteStaleDeviceProcessing(long assetId, Instant before,
+                                        java.util.function.Consumer<List<Long>> removeIndex);
+    Set<Long> existingSegmentIds(Collection<Long> ids);
+    List<Long> readyDeviceSegmentIdsAfter(long afterId, int limit);
 }

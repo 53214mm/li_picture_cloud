@@ -31,4 +31,11 @@ public interface AssetSegmentMapper extends BaseMapper<AssetSegmentEntity> {
             </script>
             """)
     List<Long> readyIds(@Param("ids") Collection<Long> ids);
+
+    @Select("""
+            SELECT s.id FROM asset_segment s JOIN asset a ON a.id = s.assetId
+            WHERE a.origin = 'DEVICE' AND a.status = 'READY' AND s.id > #{afterId}
+            ORDER BY s.id LIMIT #{limit}
+            """)
+    List<Long> readyDeviceSegmentIdsAfter(@Param("afterId") long afterId, @Param("limit") int limit);
 }

@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.*;
 @Transactional
 class DeviceAssetRepositoryIntegrationTest {
     @Autowired AssetRepository assets;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     static final Instant NOW = Instant.parse("2026-12-16T05:00:00Z");
     static final String HASH = "c".repeat(64);
     static final Understanding CONTENT = new Understanding("text","editor","blue","test",List.of("one"));
@@ -98,6 +99,41 @@ class DeviceAssetRepositoryIntegrationTest {
         assertThat(refs.getFirst().segmentIds()).containsExactly(first.segmentId());
         assertThat(assets.deviceAssetRefsOfSource(3, 1)).containsExactly(refs.getFirst());
         assertThat(assets.deviceAssetRefsOfSource(3, 0)).isEmpty();
+    }
+
+    @Test void staleProcessingRechecksAgeAndStatusUnderLockBeforeTouchingPg() {
+        var stale = create(3);
+        var recent = create(4);
+        var recovered = create(5);
+        var cutoff = NOW.minusSeconds(3600);
+        for (var row : List.of(stale, recovered)) {
+            jdbc.update("UPDATE asset SET updateTime=? WHERE id=?",java.sql.Timestamp.from(NOW.minusSeconds(3660)),row.assetId());
+        }
+        jdbc.update("UPDATE asset SET updateTime=? WHERE id=?",java.sql.Timestamp.from(NOW.minusSeconds(3540)),recent.assetId());
+        assertThat(assets.staleDeviceProcessing(cutoff,500)).extracting(AssetRepository.DeviceAssetRef::assetId)
+                .containsExactly(stale.assetId(), recovered.assetId());
+        assertThat(assets.markDeviceReady(recovered.assetId())).isTrue();
+        assertThat(assets.deleteStaleDeviceProcessing(recovered.assetId(),cutoff,ids -> fail("ready"))).isFalse();
+        assertThat(assets.deleteStaleDeviceProcessing(recent.assetId(),cutoff,ids -> fail("recent"))).isFalse();
+        assertThat(assets.readyDeviceSegmentIdsAfter(0,500)).contains(recovered.segmentId()).doesNotContain(stale.segmentId());
+        assertThat(assets.existingSegmentIds(List.of(stale.segmentId(),recovered.segmentId())))
+                .containsExactlyInAnyOrder(stale.segmentId(),recovered.segmentId());
+        assertThat(assets.deleteStaleDeviceProcessing(stale.assetId(),cutoff,ids -> {
+            assertThat(ids).containsExactly(stale.segmentId());
+            assertThat(assets.findById(stale.assetId())).isPresent();
+        })).isTrue();
+        assertThat(assets.findById(stale.assetId())).isEmpty();
+        assertThat(assets.findSegment(stale.assetId(),1)).isEmpty();
+        assertThat(assets.findById(recovered.assetId())).isPresent();
+    }
+
+    @Test void failedPgCleanupKeepsStaleProcessingRows() {
+        var stale = create(3);
+        jdbc.update("UPDATE asset SET updateTime=? WHERE id=?",java.sql.Timestamp.from(NOW.minusSeconds(3660)),stale.assetId());
+        assertThatThrownBy(() -> assets.deleteStaleDeviceProcessing(stale.assetId(),NOW.minusSeconds(3600),
+                ids -> { throw new IllegalStateException(); })).isInstanceOf(IllegalStateException.class);
+        assertThat(assets.findById(stale.assetId())).isPresent();
+        assertThat(assets.findSegment(stale.assetId(),1)).isPresent();
     }
 
     @Test void deleteRemovesSegmentToo() {

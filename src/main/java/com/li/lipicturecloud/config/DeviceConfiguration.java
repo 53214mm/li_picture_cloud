@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.application.device.DeviceAssetIngestService;
 import com.li.lipicturecloud.application.device.DeviceAssetDeletionService;
+import com.li.lipicturecloud.application.device.DeviceCleanupJob;
+import com.li.lipicturecloud.infrastructure.persistence.device.PgDeviceIndexSweeper;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.li.lipicturecloud.application.recall.*;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
 import org.springframework.beans.factory.ObjectProvider;
@@ -26,6 +29,15 @@ import java.time.Clock;
 @ConditionalOnProperty(name = "app.device.enabled", havingValue = "true")
 @EnableConfigurationProperties(DeviceProperties.class)
 public class DeviceConfiguration {
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @ConditionalOnProperty(name = "app.recall.enabled", havingValue = "true")
+    DeviceCleanupJob deviceCleanupJob(DeviceRepository devices, AssetRepository assets,
+            DeviceAssetDeletionService deletion, RecallIndex index,
+            RecallConfiguration.Enabled.RecallIndexStore store, Clock clock) {
+        return new DeviceCleanupJob(devices, assets, deletion, index,
+                new PgDeviceIndexSweeper(new JdbcTemplate(store.pool())), clock);
+    }
+
     @Bean DeviceSourceLookup deviceSourceLookup(DeviceRepository devices) {
         return devices::liveSources;
     }
