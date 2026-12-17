@@ -26,6 +26,7 @@ class DeviceFeatureSwitchTest {
             assertThat(context.getBeansOfType(type)).isEmpty();
         var api = MockMvcBuilders.webAppContextSetup(context).build();
         api.perform(get("/device/me").accept("application/json")).andExpect(status().isNotFound());
+        api.perform(delete("/device/assets/8")).andExpect(status().isNotFound());
         api.perform(get("/devices").accept("application/json")).andExpect(status().isNotFound());
         api.perform(post("/device/pairings")).andExpect(status().isNotFound());
         api.perform(post("/device/pairings/demo/approve")).andExpect(status().isNotFound());

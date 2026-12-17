@@ -10,14 +10,29 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.*;
 
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class DeviceAssetControllerTest {
     final DeviceContext dev = new DeviceContext(7,9,"pc");
     final DeviceAssetIngestService service = mock(DeviceAssetIngestService.class);
-    final MockMvc api = MockMvcBuilders.standaloneSetup(new DeviceController(mock(DeviceSourceService.class),service))
+    final DeviceAssetDeletionService deletion = mock(DeviceAssetDeletionService.class);
+    final MockMvc api = MockMvcBuilders.standaloneSetup(new DeviceController(mock(DeviceSourceService.class),service,deletion))
             .setControllerAdvice(new DeviceApiAdvice()).build();
+
+    @Test void deleteReturns204WithoutBody() throws Exception {
+        api.perform(delete("/device/assets/8").requestAttr(DeviceContext.ATTR,dev))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+        verify(deletion).deleteOne(dev,8);
+    }
+
+    @Test void deleteRetryHeader() throws Exception {
+        doThrow(new DeviceApiException(HttpStatus.SERVICE_UNAVAILABLE,"RETRY_LATER",60L))
+                .when(deletion).deleteOne(dev,8);
+        api.perform(delete("/device/assets/8").requestAttr(DeviceContext.ATTR,dev))
+                .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After","60"));
+    }
 
     @Test void base64IsBoundToBytes() throws Exception {
         when(service.ingest(eq(dev),any())).thenReturn(new IngestResult(8,AssetStatus.READY,false));

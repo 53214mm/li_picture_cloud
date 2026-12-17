@@ -81,4 +81,10 @@ public interface AssetRepository {
     /** Only remove an unfinished device write. The caller cleans its vector first. */
     void deleteDeviceAsset(long assetId);
     Map<String, Long> readyDeviceAssetsByHashes(long sourceId, Collection<String> hashes);
+
+    record DeviceAssetRef(long assetId, long sourceId, List<Long> segmentIds) {}
+    Optional<DeviceAssetRef> findDeviceAssetRef(long assetId);
+    List<DeviceAssetRef> deviceAssetRefsOfSource(long sourceId, int limit);
+    /** 调用方先删除 PG 索引。仅删除设备素材及其全部段，不限状态。 */
+    int deleteDeviceAssets(Collection<Long> assetIds);
 }

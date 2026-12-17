@@ -3,6 +3,7 @@ package com.li.lipicturecloud.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.application.device.DeviceAssetIngestService;
+import com.li.lipicturecloud.application.device.DeviceAssetDeletionService;
 import com.li.lipicturecloud.application.recall.*;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,6 +26,11 @@ import java.time.Clock;
 @ConditionalOnProperty(name = "app.device.enabled", havingValue = "true")
 @EnableConfigurationProperties(DeviceProperties.class)
 public class DeviceConfiguration {
+    @Bean DeviceAssetDeletionService deviceAssetDeletionService(DeviceRepository devices, AssetRepository assets,
+            ObjectProvider<RecallIndex> index) {
+        return new DeviceAssetDeletionService(devices, assets, required(index));
+    }
+
     @Bean DeviceAssetIngestService deviceAssetIngestService(DeviceRepository devices, AssetRepository assets,
             ObjectProvider<UnderstandingModel> model, ObjectProvider<RecallEmbedder> embedder,
             ObjectProvider<RecallIndex> index, ObjectProvider<RecallQuota> quota, ObjectProvider<ModelUsageService> usage,

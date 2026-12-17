@@ -375,4 +375,40 @@ public class MybatisAssetRepository implements AssetRepository {
         return segments.selectByIds(segmentIds).stream().map(this::segment)
                 .collect(Collectors.toMap(AssetSegment::id, Function.identity()));
     }
+
+    @Override
+    public Optional<DeviceAssetRef> findDeviceAssetRef(long assetId) {
+        return deviceRefs(new QueryWrapper<AssetEntity>().eq("id", assetId)).stream().findFirst();
+    }
+
+    @Override
+    public List<DeviceAssetRef> deviceAssetRefsOfSource(long sourceId, int limit) {
+        if (limit <= 0) return List.of();
+        return deviceRefs(new QueryWrapper<AssetEntity>().eq("sourceId", sourceId)
+                .orderByAsc("id").last("LIMIT " + limit));
+    }
+
+    private List<DeviceAssetRef> deviceRefs(QueryWrapper<AssetEntity> query) {
+        var rows = assets.selectList(query.select("id", "sourceId").eq("origin", "DEVICE"));
+        if (rows.isEmpty()) return List.of();
+        var ids = rows.stream().map(AssetEntity::getId).toList();
+        var byAsset = segments.selectList(new QueryWrapper<AssetSegmentEntity>().select("id", "assetId")
+                        .in("assetId", ids).orderByAsc("id")).stream()
+                .collect(Collectors.groupingBy(AssetSegmentEntity::getAssetId,
+                        Collectors.mapping(AssetSegmentEntity::getId, Collectors.toList())));
+        return rows.stream().map(row -> new DeviceAssetRef(row.getId(), row.getSourceId(),
+                byAsset.getOrDefault(row.getId(), List.of()))).toList();
+    }
+
+    @Override
+    @Transactional
+    public int deleteDeviceAssets(Collection<Long> assetIds) {
+        if (assetIds.isEmpty()) return 0;
+        var deviceIds = assets.selectList(new QueryWrapper<AssetEntity>().select("id")
+                        .eq("origin", "DEVICE").in("id", assetIds).orderByAsc("id").last("FOR UPDATE"))
+                .stream().map(AssetEntity::getId).toList();
+        if (deviceIds.isEmpty()) return 0;
+        segments.delete(new QueryWrapper<AssetSegmentEntity>().in("assetId", deviceIds));
+        return assets.delete(new QueryWrapper<AssetEntity>().eq("origin", "DEVICE").in("id", deviceIds));
+    }
 }

@@ -2,6 +2,7 @@ package com.li.lipicturecloud.aop;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.application.device.DeviceAssetIngestService;
+import com.li.lipicturecloud.application.device.DeviceAssetDeletionService;
 import com.li.lipicturecloud.application.device.DeviceSourceService;
 import com.li.lipicturecloud.application.device.DeviceTokens;
 import com.li.lipicturecloud.controller.DeviceController;
@@ -15,6 +16,7 @@ import java.util.Optional;
 
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class DeviceTokenInterceptorTest {
@@ -22,7 +24,8 @@ class DeviceTokenInterceptorTest {
     final Instant now = Instant.parse("2026-12-16T00:00:00Z");
     final DeviceTokenInterceptor interceptor = new DeviceTokenInterceptor(devices, Clock.fixed(now, ZoneOffset.UTC), new ObjectMapper());
     final org.springframework.test.web.servlet.MockMvc api = MockMvcBuilders
-            .standaloneSetup(new DeviceController(mock(DeviceSourceService.class), mock(DeviceAssetIngestService.class)))
+            .standaloneSetup(new DeviceController(mock(DeviceSourceService.class), mock(DeviceAssetIngestService.class),
+                    mock(DeviceAssetDeletionService.class)))
             .addInterceptors(interceptor).build();
 
     private ResultActions call(String header) throws Exception {
@@ -32,6 +35,14 @@ class DeviceTokenInterceptorTest {
     private void device(DeviceStatus status) {
         when(devices.findByTokenHash(DeviceTokens.sha256Hex("fixture")))
                 .thenReturn(Optional.of(new Device(5,7,"test",status,null,now)));
+    }
+
+    @Test void deleteRequiresAnActiveDeviceToken() throws Exception {
+        api.perform(delete("/device/assets/8").sessionAttr("user_login", 7L))
+                .andExpect(status().isUnauthorized());
+        device(DeviceStatus.REVOKED);
+        api.perform(delete("/device/assets/8").header("Authorization","Device fixture"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.message").value("DEVICE_REVOKED"));
     }
 
     @Test void missingHeaderIs401Unauthorized() throws Exception {
