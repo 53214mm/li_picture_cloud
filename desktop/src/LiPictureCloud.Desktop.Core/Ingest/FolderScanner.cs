@@ -13,6 +13,9 @@ public sealed class FolderScanner(string directory, LocalIndex index,
     private readonly StabilityGate gate = new(delay);
     private readonly Func<long> now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
+    private int unreadable;
+    public bool ConfirmationDeferred => Volatile.Read(ref unreadable) != 0;
+
     public async Task<ScanOutcome> ScanAndConfirmAsync(CancellationToken token = default)
     {
         long started = now();
@@ -20,7 +23,7 @@ public sealed class FolderScanner(string directory, LocalIndex index,
         if (outcome == ScanOutcome.Removed)
         {
             index.MarkMissing(now());
-            index.ConfirmMissing(started);
+            if (!ConfirmationDeferred) index.ConfirmMissing(started);
         }
         return outcome;
     }
@@ -29,11 +32,20 @@ public sealed class FolderScanner(string directory, LocalIndex index,
     {
         EnsureAvailable();
         var round = index.StartScan();
+        unreadable = 0;
+        bool confirming = index.NextConfirmation <= now() + 1;
         try
         {
             await Parallel.ForEachAsync(ImageFiles.Enumerate(root),
                 new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = token },
-                (path, ct) => new ValueTask(IndexAsync(path, round, ct)));
+                async (path, ct) =>
+                {
+                    await IndexAsync(path, round, ct);
+                    // A newly restored copy may still be locked. Its hash is not yet known.
+                    if (confirming && index.FileHash(Path.GetRelativePath(root,path)) == null &&
+                        ImageFiles.Inspect(root,path) != ImageFiles.Access.Missing)
+                        Interlocked.Exchange(ref unreadable, 1);
+                });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -73,7 +85,7 @@ public sealed class FolderScanner(string directory, LocalIndex index,
         else await IndexAsync(path, index.ScanRound, token);
         EnsureAvailable();
         index.MarkMissing(now());
-        return false;
+        return index.HasUncertainOrphans;
     }
 
     private async Task IndexAsync(string path, long round, CancellationToken token)

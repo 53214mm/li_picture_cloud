@@ -71,7 +71,7 @@ public sealed class IngestWorker
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            db.Requeue(item, 0);
+            db.Requeue(item, 0, "NETWORK_ERROR");
             throw;
         }
         catch (PreparationException ex) when (ex.Code == "CHANGED")

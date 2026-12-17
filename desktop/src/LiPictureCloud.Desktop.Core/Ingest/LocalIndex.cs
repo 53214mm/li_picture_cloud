@@ -41,7 +41,7 @@ public sealed class LocalIndex : IDisposable
                     attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_attempt_at INTEGER NOT NULL DEFAULT 0,
                     captured_at INTEGER NOT NULL, file_name TEXT NOT NULL, width INTEGER, height INTEGER, missing_since INTEGER);
                 CREATE INDEX IF NOT EXISTS idx_queue ON content(state,captured_at DESC);
-                UPDATE content SET state='pending' WHERE state='uploading';
+                UPDATE content SET state='pending',last_error='NETWORK_ERROR' WHERE state='uploading';
                 """);
         }
         catch { connection.Dispose(); throw; }
@@ -160,6 +160,17 @@ public sealed class LocalIndex : IDisposable
         ORDER BY missing_since LIMIT 1
         """, r => (long?)r.GetInt64(0)).SingleOrDefault();
 
+    public bool HasUncertainOrphans => Query("""
+        SELECT EXISTS(SELECT 1 FROM content WHERE state IN ('pending','failed')
+            AND last_error IN ('NETWORK_ERROR','TIMEOUT')
+            AND NOT EXISTS(SELECT 1 FROM file WHERE file.hash=content.hash))
+        """, r => r.GetBoolean(0)).Single();
+
+    public void DiscardAfterLookup(string hash) => Exec("""
+        DELETE FROM content WHERE hash=$0 AND state IN ('pending','failed') AND asset_id IS NULL
+            AND NOT EXISTS(SELECT 1 FROM file WHERE hash=$0)
+        """, hash);
+
     public int MarkMissing(long now)
     {
         int tracked, dropped;
@@ -168,6 +179,7 @@ public sealed class LocalIndex : IDisposable
             using var tx = connection.BeginTransaction();
             dropped = Exec("""
                 DELETE FROM content WHERE state IN ('pending','failed') AND asset_id IS NULL
+                AND COALESCE(last_error,'') NOT IN ('NETWORK_ERROR','TIMEOUT')
                 AND NOT EXISTS (SELECT 1 FROM file WHERE file.hash=content.hash)
                 """);
             tracked = Exec("""
@@ -225,7 +237,9 @@ public sealed class LocalIndex : IDisposable
         lock (sync)
         {
             var next = Query(SelectContent + """
-                WHERE state='pending' AND next_attempt_at<=$0 ORDER BY captured_at DESC LIMIT 1
+                WHERE state='pending' AND next_attempt_at<=$0
+                AND EXISTS(SELECT 1 FROM file WHERE file.hash=content.hash)
+                ORDER BY captured_at DESC LIMIT 1
                 """, ReadContent, now).SingleOrDefault();
             if (next != null) Exec("UPDATE content SET state='uploading' WHERE hash=$0", next.Hash);
             return next;
@@ -246,7 +260,11 @@ public sealed class LocalIndex : IDisposable
     }
 
     public List<string> PendingHashes() => Query(
-        "SELECT hash FROM content WHERE state='pending' AND asset_id IS NULL", r => r.GetString(0));
+        """
+        SELECT hash FROM content WHERE asset_id IS NULL AND (state='pending' OR
+            (state='failed' AND last_error IN ('NETWORK_ERROR','TIMEOUT')
+             AND NOT EXISTS(SELECT 1 FROM file WHERE file.hash=content.hash)))
+        """, r => r.GetString(0));
 
     public void Requeue(IndexedContent item, long next, string? error = null, int? attempts = null)
     {

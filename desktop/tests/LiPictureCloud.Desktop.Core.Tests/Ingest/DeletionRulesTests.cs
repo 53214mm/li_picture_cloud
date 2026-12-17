@@ -142,6 +142,43 @@ public class DeletionRulesTests : TempFolder
         Assert.Equal(25,db.FileCount);
     }
 
+    [Fact] public async Task RestoredButLockedDuringConfirmationDoesNotDelete()
+    {
+        using var db = new LocalIndex(Root);
+        File.Delete(await Seed(db));
+        await Scanner(db).ScanAndConfirmAsync();
+        var restored = Create("restored.png");
+        now += 31;
+        using (File.Open(restored,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            await Scanner(db).ScanAndConfirmAsync();
+        Assert.Null(db.ClaimDeletion(now));
+        await Scanner(db).ScanAndConfirmAsync();
+        Assert.Null(db.Find(Hash)!.MissingSince);
+        Assert.Equal(10,db.Find(Hash)!.AssetId);
+    }
+
+    [Fact] public async Task LostUploadResponseRequiresLookupBeforeDiscardingLastCopy()
+    {
+        using var db = new LocalIndex(Root);
+        var file = Create("a.png");
+        await Scanner(db).ScanAndConfirmAsync();
+        var api = new FakeDevice
+        {
+            Upload = (_,_) => throw new HttpRequestException(),
+            Lookup = _ => new() { [Hash] = 12 }
+        };
+        await new IngestWorker(db,Pictures,"test",api,api,()=>now).StepAsync();
+        File.Delete(file);
+        await Scanner(db).UpdateAsync(file);
+        await Scanner(db).ScanAndConfirmAsync();
+        await StartupReconcile.RunAsync(db,api,"test",default);
+        Assert.Equal(12,db.Find(Hash)?.AssetId);
+        db.MarkMissing(now);
+        now += 31;
+        await Scanner(db).ScanAndConfirmAsync();
+        Assert.Equal(12,db.ClaimDeletion(now)?.AssetId);
+    }
+
     [Fact] public async Task LockedFileIsNotMissing()
     {
         using var db = new LocalIndex(Root);

@@ -319,7 +319,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                 if (await Task.WhenAny(uploads, changes, checkRoot, deletes) != uploads) continue;
                 var worked = await uploads;
                 uploads = null;
-                if (worked.Any(x => x) && db.HasUntrackedReady) watcher.RequestScan();
+                if (worked.Any(x => x) && (db.HasUntrackedReady || db.HasUncertainOrphans)) watcher.RequestScan();
                 if (!worked.Any(x => x)) await Task.WhenAny(changes, checkRoot, Task.Delay(500, token));
             }
         }
@@ -347,8 +347,11 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         try
         {
             MassMissing = await scanner.ScanAndConfirmAsync(token) == ScanOutcome.Held;
-            ScheduleConfirmation();
             await StartupReconcile.RunAsync(db!, client, credential.Token, token);
+            if (db!.HasUntrackedReady) RequestScan();
+            if (scanner.ConfirmationDeferred && !MassMissing)
+                watcher!.RequestScanAfter(TimeSpan.FromSeconds(31));
+            else ScheduleConfirmation();
         }
         finally { Scanning = false; Notify(); }
     }

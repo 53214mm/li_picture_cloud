@@ -13,6 +13,7 @@ public static class StartupReconcile
             {
                 token.ThrowIfCancellationRequested();
                 if (found.TryGetValue(hash, out long id) && id > 0) db.Ready(hash, id);
+                else db.DiscardAfterLookup(hash);
             }
         }
     }
