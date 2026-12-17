@@ -128,17 +128,40 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         Changed?.Invoke();
     }
 
+    private async Task DeleteLoopAsync(CancellationToken token)
+    {
+        var deletions = new DeletionWorker(db!, paths, credential, client);
+        deletions.DeviceRevoked += Revoke;
+        deletions.SourceInactive += () => refresh = true;
+        using var wake = new SemaphoreSlim(0, 1);
+        void Signal()
+        {
+            try { wake.Release(); }
+            catch (SemaphoreFullException) { }
+            catch (ObjectDisposedException) { }
+        }
+        db!.Changed += Signal;
+        try
+        {
+            while (!refresh && !token.IsCancellationRequested)
+                if (!await deletions.StepAsync(token) && !refresh)
+                    await wake.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        finally { db.Changed -= Signal; }
+    }
+
     private async Task PumpAsync(FolderScanner scanner, TaskCompletionSource started, CancellationToken token)
     {
         db!.Changed += Notify;
         using var cycle = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<bool[]>? uploads = null;
+        var deletes = DeleteLoopAsync(cycle.Token);
         try
         {
             await ScanAsync(scanner, token);
             started.TrySetResult();
             var changes = watcher!.NextAsync(cycle.Token);
-            while (!token.IsCancellationRequested && !refresh)
+            while (!token.IsCancellationRequested && !refresh && !deletes.IsCompleted)
             {
                 if (changes.IsCompleted)
                 {
@@ -172,11 +195,8 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         {
             db.Changed -= Notify;
             cycle.Cancel();
-            if (uploads != null)
-            {
-                try { await uploads; }
-                catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
-            }
+            try { await Task.WhenAll(deletes, uploads ?? Task.CompletedTask); }
+            catch (OperationCanceledException) when (cycle.IsCancellationRequested) { }
         }
     }
 

@@ -8,6 +8,8 @@ namespace LiPictureCloud.Desktop.Core.Tests.Ingest;
 
 internal sealed class FakeDevice : IDeviceClient, IImagePreparer
 {
+    public Func<long,CancellationToken,Task> Delete = (_,_) => Task.CompletedTask;
+    public Task DeleteAssetAsync(string token, long id, CancellationToken ct) => Delete(id,ct);
     public Func<IndexedContent, CancellationToken, Task<long>> Upload = (_, _) => Task.FromResult(12L);
     public Func<string, PreparedImage> Prepare = _ => new([1], 4, 5, "");
     public Func<string[], Dictionary<string,long>> Lookup = _ => [];
@@ -191,6 +193,36 @@ public class StartupReconcileTests : TempFolder
 
 public class SourceRunnerTests : TempFolder
 {
+    [Fact] public async Task PausedSourceStillSyncsDeletion()
+    {
+        var paths = new LocalPaths(Core.Config.SiteKey.Dev,Root);
+        var root = Directory.CreateDirectory(Path.Combine(Root,"pictures")).FullName;
+        using (var db = new LocalIndex(paths.UserDir(7)))
+        {
+            db.SetSource(3,root,"PAUSED");
+            DeletionWorkerTests.Seed(db);
+        }
+        FileAt("pictures/added.png");
+        var deleted = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var uploaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int deletes = 0;
+        var api = new FakeDevice
+        {
+            Source = new(3,root,"PAUSED",0),
+            Delete = (id,_) => { Interlocked.Increment(ref deletes); deleted.TrySetResult(id); return Task.CompletedTask; },
+            Upload = (_,_) => { uploaded.TrySetResult(); return Task.FromResult(1L); }
+        };
+        await using var runner = new SourceRunner(paths,new(1,"test",7),api,api);
+        await runner.StartAsync();
+        Assert.Equal(42,await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(1,runner.Counts.Pending);
+        Assert.Equal(0,api.Uploads);
+        runner.Resume();
+        await uploaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1,api.Uploads);
+        Assert.Equal(1,deletes);
+    }
+
     [Trait("Category", "FileSystem")]
     [Fact] public async Task PausingDuringUploadStillIndexesNewFiles()
     {

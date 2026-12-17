@@ -15,6 +15,7 @@ public interface IPairingClient
 
 public interface IDeviceClient
 {
+    Task DeleteAssetAsync(string deviceToken, long assetId, CancellationToken token);
     Task<DeviceInfo> GetMeAsync(string deviceToken, CancellationToken token);
     Task<SourceAuthorization> PutSourceAsync(string deviceToken, string path, int count, CancellationToken token);
     Task PatchSourceAsync(string deviceToken, string status, CancellationToken token);
@@ -99,6 +100,14 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         return (await SendAsync<SourceAuthorization>(request, token)).Data;
     }
 
+    public async Task DeleteAssetAsync(string deviceToken, long assetId, CancellationToken token)
+    {
+        using var request = DeviceRequest(HttpMethod.Delete, $"device/assets/{assetId}", deviceToken);
+        try { await SendAsync<object>(request, token); }
+        catch (PlatformApiException e) when (e.StatusCode == HttpStatusCode.NotFound && e.Code == "NOT_FOUND")
+        { /* The device API confirmed absence. A routing 404 must be retried. */ }
+    }
+
     public async Task PatchSourceAsync(string deviceToken, string status, CancellationToken token)
     {
         using var request = DeviceRequest(HttpMethod.Patch, "device/source", deviceToken);
@@ -146,8 +155,11 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         token = deadline.Token;
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var response = await http.SendAsync(request, token);
-        if (response.StatusCode == HttpStatusCode.NoContent && request.Method == HttpMethod.Patch)
+        if (response.StatusCode == HttpStatusCode.NoContent &&
+            (request.Method == HttpMethod.Patch || request.Method == HttpMethod.Delete))
             return (response.StatusCode, default!);
+        if (request.Method == HttpMethod.Delete && response.IsSuccessStatusCode)
+            throw new PlatformApiException(response.StatusCode, "INVALID_RESPONSE");
         var retry = response.Headers.RetryAfter?.Delta is TimeSpan delay
             ? (int?)Math.Clamp(delay.TotalSeconds, 1, 86400) : null;
         ApiResponse<T>? body;
@@ -160,7 +172,7 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
             string code = body?.Message is "DEVICE_REVOKED" or "DEVICE_UNAUTHORIZED" or "PAIRING_GONE"
                 or "NOT_LOGGED_IN" or "TOO_MANY_PAIRINGS" or "SOURCE_EXISTS" or "SOURCE_NOT_ACTIVE"
                 or "BUSY" or "QUOTA_EXCEEDED" or "MODEL_REJECTED" or "BAD_UPLOAD" or "BODY_TOO_LARGE"
-                or "RETRY_LATER" ? body.Message : "REQUEST_FAILED";
+                or "RETRY_LATER" or "NOT_FOUND" ? body.Message : "REQUEST_FAILED";
             throw new PlatformApiException(status, code, retry);
         }
         return (response.StatusCode, body.Data);
