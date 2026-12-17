@@ -86,6 +86,18 @@ public class SourceSessionTests : TempFolder, IAsyncLifetime
         Assert.Equal(replacement,new DeviceCredentialStore(paths).Load(7));
     }
 
+    [Fact] public async Task OldRevocationCannotForgetReplacementOnSameAccount()
+    {
+        var replacement = new DeviceCredential(2,"replacement",7);
+        api.Me = _=>Task.FromResult(new DeviceInfo(2,"test",7,api.Source));
+        accounts.Bind(replacement);
+        await session.Settled;
+        Assert.False(accounts.Forget(7,device));
+        Assert.Equal(replacement,accounts.Credential);
+        Assert.Equal(replacement,new DeviceCredentialStore(paths).Load(7));
+        Assert.True(File.Exists(Index));
+    }
+
     [Fact] public async Task RevocationInvalidatesTokenEvenWhenThumbLocked()
     {
         using var locked = File.Open(paths.ThumbFile(7,1),FileMode.Open,FileAccess.Read,FileShare.None);

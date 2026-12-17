@@ -31,30 +31,43 @@ public sealed class SourceSession : IDisposable
 
     internal async Task ClearLocalAsync(DeviceCredential device, SourceRunner runner)
     {
-        if (Current != runner || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
-        Switch(null);
-        var stopped = Settled;
+        Task stopped;
+        lock (accounts.BindingGate)
+        {
+            if (Current != runner || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
+            Switch(null);
+            stopped = Settled;
+        }
         await stopped;
-        // An intervening login or re-pair owns the directory now.
-        if (Settled != stopped || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
-        try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
-        finally { Restart(); }
+        lock (accounts.BindingGate)
+        {
+            // An intervening login or re-pair owns the directory now.
+            if (Settled != stopped || accounts.Credential != device) throw new Bridge.BridgeError("ACCOUNT_CHANGED");
+            try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
+            finally { Restart(); }
+        }
     }
 
     private async Task OnRevokedAsync(SourceRunner runner, DeviceCredential device)
     {
-        if (Current != runner || accounts.Credential != device) return;
-        Switch(null);
-        var stopped = Settled;
-        await stopped;
-        if (Settled != stopped || accounts.Credential != device) return;
-        accounts.Forget(device.BoundUserId);
-        try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        Task stopped;
+        lock (accounts.BindingGate)
         {
-            new Diagnostics.DesktopLog(paths.Logs).Failure(Diagnostics.DesktopEvent.AccountStateFailed, e);
+            if (Current != runner || accounts.Credential != device) return;
+            Switch(null);
+            stopped = Settled;
         }
-        DeviceRevoked?.Invoke();
+        await stopped;
+        lock (accounts.BindingGate)
+        {
+            if (Settled != stopped || !accounts.Forget(device.BoundUserId, device)) return;
+            try { new AccountWorkspace(paths, device.BoundUserId).ClearIndex(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                new Diagnostics.DesktopLog(paths.Logs).Failure(Diagnostics.DesktopEvent.AccountStateFailed, e);
+            }
+            DeviceRevoked?.Invoke();
+        }
     }
 
     private void Switch(DeviceCredential? credential)

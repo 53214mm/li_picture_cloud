@@ -83,25 +83,35 @@ public sealed class AccountCoordinator
             next.HasValue ? DesktopEvent.SessionExpiredBackgroundContinues : DesktopEvent.SignedOut);
     }
 
-    public void Forget(long userId)
+    // Protect the credential file and the matching source transition even without a UI context.
+    internal object BindingGate { get; } = new();
+
+    public bool Forget(long userId, DeviceCredential expected)
     {
-        if (Credential?.BoundUserId != userId) return;
-        credential = null;
-        Generation++;
-        Remember(null);
-        try { store.Delete(userId); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        { log.Failure(DesktopEvent.AccountStateFailed, e); }
-        BackgroundCredentialChanged?.Invoke(null);
+        lock (BindingGate)
+        {
+            if (Credential != expected || expected.BoundUserId != userId) return false;
+            credential = null;
+            Generation++;
+            Remember(null);
+            try { store.Delete(userId); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { log.Failure(DesktopEvent.AccountStateFailed, e); }
+            BackgroundCredentialChanged?.Invoke(null);
+            return true;
+        }
     }
 
     public void Bind(DeviceCredential value)
     {
-        if (!PreviewAllowedFor(value.BoundUserId)) throw new InvalidOperationException();
-        store.Save(value.BoundUserId, value);
-        credential = value;
-        Remember(value.BoundUserId);
-        BackgroundCredentialChanged?.Invoke(value);
+        lock (BindingGate)
+        {
+            if (!PreviewAllowedFor(value.BoundUserId)) throw new InvalidOperationException();
+            store.Save(value.BoundUserId, value);
+            credential = value;
+            Remember(value.BoundUserId);
+            BackgroundCredentialChanged?.Invoke(value);
+        }
     }
 
     private void Remember(long? user)
