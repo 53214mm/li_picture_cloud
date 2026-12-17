@@ -66,7 +66,7 @@ public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient ap
             await session.ClearLocalAsync(credential, source);
         }
         catch (PlatformApiException e) { throw new BridgeError(e.Code); }
-        catch (Exception e) when (e is HttpRequestException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is HttpRequestException or TimeoutException or IOException or UnauthorizedAccessException)
         { throw new BridgeError("RETRY_LATER"); }
         finally { updating = false; }
     }

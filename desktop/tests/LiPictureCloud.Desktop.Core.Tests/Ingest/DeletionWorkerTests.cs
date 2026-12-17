@@ -78,6 +78,15 @@ public class DeletionWorkerTests : TempFolder
         Assert.Equal("deleting",db.Find("old")!.State);
     }
 
+    [Fact] public async Task TimeoutRetainsDeletionForRetry()
+    {
+        using var db = new LocalIndex(Root);
+        Seed(db);
+        var api = new FakeDevice { Delete = (_,_)=>throw new TimeoutException() };
+        await new DeletionWorker(db,Paths,credential,api,()=>100).StepAsync();
+        Assert.Equal(160,db.Find("old")!.NextAttemptAt);
+    }
+
     [Fact] public async Task ProxyUnauthorizedDoesNotWipeLocalData()
     {
         using var db = new LocalIndex(Root);

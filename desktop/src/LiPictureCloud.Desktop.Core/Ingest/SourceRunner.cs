@@ -246,7 +246,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     }
 
     private static bool Transient(Exception e) => e is HttpRequestException or PlatformApiException or
-        OperationCanceledException or InvalidDataException or IOException;
+        OperationCanceledException or TimeoutException or InvalidDataException or IOException;
 
     private void SetFaulted()
     {

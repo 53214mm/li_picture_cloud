@@ -89,9 +89,9 @@ public sealed class IngestWorker
         catch (PlatformApiException ex) { HandlePlatformError(item, ex); }
         catch (RootUnavailableException) { db.Requeue(item, 0); throw; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException
-            or OperationCanceledException or InvalidDataException)
+            or OperationCanceledException or TimeoutException or InvalidDataException)
         {
-            Retry(item, ex is OperationCanceledException ? "TIMEOUT" :
+            Retry(item, ex is OperationCanceledException or TimeoutException ? "TIMEOUT" :
                 ex is IOException or UnauthorizedAccessException ? "READ_FAILED" : "NETWORK_ERROR");
         }
     }

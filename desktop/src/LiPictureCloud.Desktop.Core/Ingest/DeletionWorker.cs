@@ -29,7 +29,7 @@ public sealed class DeletionWorker(LocalIndex db, LocalPaths paths, DeviceCreden
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (Exception e) when (e is PlatformApiException or HttpRequestException or IOException
-            or OperationCanceledException or InvalidDataException)
+            or OperationCanceledException or TimeoutException or InvalidDataException)
         {
             db.DeletionFailed(item.Hash, now() + (item.Attempts == 0 ? 60 : 300));
             return true;

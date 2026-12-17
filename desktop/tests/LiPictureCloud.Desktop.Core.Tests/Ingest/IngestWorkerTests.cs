@@ -78,6 +78,14 @@ public class IngestWorkerTests : TempFolder, IAsyncLifetime
     public Task DisposeAsync() { db.Dispose(); return Task.CompletedTask; }
     private void Error(int status, string code) =>
         api.Upload = (_, _) => throw new PlatformApiException((HttpStatusCode)status, code, 10);
+    [Fact] public async Task TimeoutRetainsUploadForRetry()
+    {
+        api.Upload = (_,_)=>throw new TimeoutException();
+        await worker.StepAsync();
+        Assert.Equal("TIMEOUT",db.Find("h1")!.Error);
+        Assert.Equal(now+60,db.Find("h1")!.NextAttemptAt);
+    }
+
     [Fact] public async Task UploadsPendingAndMarksReady()
     {
         await worker.StepAsync();

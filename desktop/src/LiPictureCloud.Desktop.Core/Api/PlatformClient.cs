@@ -24,8 +24,15 @@ public interface IDeviceClient
     Task<Dictionary<string,long>> LookupAsync(string deviceToken, string[] hashes, CancellationToken token);
 }
 
+public sealed record PlatformTimeouts(TimeSpan Normal, TimeSpan RemoveSource, TimeSpan Upload)
+{
+    public static PlatformTimeouts Default { get; } =
+        new(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120));
+}
+
 public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
 {
+    private readonly PlatformTimeouts limits;
     private readonly HttpClient http;
     private sealed record User(long Id);
     private sealed record Issue(long DeviceId, string DeviceToken, long BoundUserId)
@@ -33,8 +40,9 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         public override string ToString() => "Issue[redacted]";
     }
 
-    public PlatformClient(string origin, HttpMessageHandler? handler = null)
+    public PlatformClient(string origin, HttpMessageHandler? handler = null, PlatformTimeouts? timeouts = null)
     {
+        limits = timeouts ?? PlatformTimeouts.Default;
         http = new HttpClient(handler ?? new SocketsHttpHandler
         {
             UseCookies = false,
@@ -43,7 +51,7 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         })
         {
             BaseAddress = new Uri(origin.TrimEnd('/') + "/api/"),
-            Timeout = TimeSpan.FromSeconds(120)
+            Timeout = Timeout.InfiniteTimeSpan
         };
     }
 
@@ -116,7 +124,7 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
     public async Task DeleteSourceAsync(string deviceToken, CancellationToken token)
     {
         using var request = DeviceRequest(HttpMethod.Delete, "device/source", deviceToken);
-        await SendAsync<object>(request, token, 60);
+        await SendAsync<object>(request, token, limits.RemoveSource);
     }
 
     public async Task DeleteAssetAsync(string deviceToken, long assetId, CancellationToken token)
@@ -161,17 +169,24 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         if (bytes.Length > 2097152) throw new PreparationException("TOO_LARGE");
         request.Content = new ByteArrayContent(bytes.GetBuffer(), 0, (int)bytes.Length);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        var result = (await SendAsync<Result>(request, token, 120)).Data;
+        var result = (await SendAsync<Result>(request, token, limits.Upload)).Data;
         if (result.Status != "READY" || result.AssetId <= 0) throw new InvalidDataException();
         return result.AssetId;
     }
 
     private async Task<(HttpStatusCode Status, T Data)> SendAsync<T>(HttpRequestMessage request,
-        CancellationToken token, int seconds = 30)
+        CancellationToken token, TimeSpan? timeout = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
-        token = deadline.Token;
+        deadline.CancelAfter(timeout ?? limits.Normal);
+        try { return await SendCoreAsync<T>(request, deadline.Token); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        { throw new TimeoutException(); }
+    }
+
+    private async Task<(HttpStatusCode Status, T Data)> SendCoreAsync<T>(HttpRequestMessage request,
+        CancellationToken token)
+    {
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var response = await http.SendAsync(request, token);
         if (response.StatusCode == HttpStatusCode.NoContent &&
