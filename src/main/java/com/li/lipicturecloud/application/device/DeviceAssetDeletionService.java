@@ -18,6 +18,35 @@ public class DeviceAssetDeletionService {
     private final AssetRepository assets;
     private final RecallIndex index;
 
+    public int purgeSource(long sourceId) {
+        int deleted = 0;
+        String stage = "read";
+        try {
+            while (true) {
+                stage = "read";
+                var refs = assets.deviceAssetRefsOfSource(sourceId, 200);
+                if (refs.isEmpty()) return deleted;
+                stage = "index";
+                index.removeSegments(refs.stream().flatMap(ref -> ref.segmentIds().stream()).toList());
+                stage = "write";
+                deleted += assets.deleteDeviceAssets(refs.stream().map(AssetRepository.DeviceAssetRef::assetId).toList());
+            }
+        } catch (RuntimeException failure) {
+            log.warn("device_purge_incomplete sourceId={} deleted={} stage={} exception={}",
+                    sourceId, deleted, stage, failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    // The revocation transaction has committed. The cleanup job will retry any remaining rows.
+    public void purgeAfterRevocation(long sourceId) {
+        try {
+            purgeSource(sourceId);
+        } catch (RuntimeException alreadyLogged) {
+            // A failed purge must not prevent attempts for the other sources on this device.
+        }
+    }
+
     public void deleteOne(DeviceContext device, long assetId) {
         String stage = "write";
         try {

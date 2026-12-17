@@ -42,6 +42,32 @@ class DeviceSourceServiceIntegrationTest {
         device = new DeviceContext(d.id(), d.userId(), d.name());
     }
 
+    @Test void removeDeviceRevokesDeviceAndSource() {
+        long source = service.authorize(device, FOLDER, 1).sourceId();
+        assertThat(service.removeDevice(7, device.deviceId())).contains(java.util.List.of(source));
+        assertThat(devices.findById(device.deviceId()).orElseThrow().status()).isEqualTo(DeviceStatus.REVOKED);
+        assertThat(devices.activeSource(device.deviceId())).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM device WHERE id=? AND revokedAt IS NOT NULL",
+                Integer.class, device.deviceId())).isOne();
+    }
+
+    @Test void removeOtherUsersDeviceReturnsEmpty() {
+        service.authorize(device, FOLDER, 1);
+        assertThat(service.removeDevice(42, device.deviceId())).isEmpty();
+        assertThat(service.removeDevice(7, -1)).isEmpty();
+        assertThat(devices.activeSource(device.deviceId())).isPresent();
+        assertThat(devices.findById(device.deviceId()).orElseThrow().status()).isEqualTo(DeviceStatus.ACTIVE);
+    }
+
+    @Test void removeRevokedDeviceStillReturnsSources() {
+        long old = service.authorize(device, FOLDER, 1).sourceId();
+        assertThat(service.revoke(device)).contains(old);
+        assertThat(service.revoke(device)).isEmpty();
+        long current = service.authorize(device, FOLDER, 1).sourceId();
+        service.removeDevice(7, device.deviceId());
+        assertThat(service.removeDevice(7, device.deviceId())).contains(java.util.List.of(old, current));
+    }
+
     @Test void authorizeCreatesActiveSource() {
         var result = service.authorize(device, FOLDER, 3);
         assertThat(result.adopted()).isFalse();

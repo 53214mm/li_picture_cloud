@@ -14,6 +14,8 @@ public interface DeviceRepository {
     Optional<AssetSource> activeSource(long deviceId);
     boolean lockActiveSource(long sourceId);
     Optional<Device> lockDevice(long deviceId);
+    void revokeDevice(long deviceId, Instant now);
+    List<Long> sourceIdsOfDevice(long deviceId);
     AssetSource createSource(long deviceId, long owner, String folderPath, Integer fileCount);
     void updateSource(long sourceId, SourceStatus status, Instant now);
 

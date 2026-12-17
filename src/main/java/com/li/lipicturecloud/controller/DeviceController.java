@@ -75,6 +75,6 @@ public class DeviceController {
     @DeleteMapping("/device/source")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void revoke(@RequestAttribute(DeviceContext.ATTR) DeviceContext context) {
-        sources.revoke(context);
+        sources.revoke(context).ifPresent(deletion::purgeAfterRevocation);
     }
 }

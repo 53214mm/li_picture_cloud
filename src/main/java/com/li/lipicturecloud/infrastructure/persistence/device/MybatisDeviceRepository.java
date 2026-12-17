@@ -72,6 +72,18 @@ public class MybatisDeviceRepository implements DeviceRepository {
                 .eq("id", deviceId).last("FOR UPDATE"))).map(this::device);
     }
 
+    @Override public void revokeDevice(long deviceId, Instant now) {
+        devices.update(null, new UpdateWrapper<DeviceEntity>().eq("id", deviceId)
+                .ne("status", DeviceStatus.REVOKED.name())
+                .set("status", DeviceStatus.REVOKED.name()).set("revokedAt", now));
+    }
+
+    @Override public List<Long> sourceIdsOfDevice(long deviceId) {
+        return sources.selectList(new QueryWrapper<AssetSourceEntity>().select("id")
+                        .eq("deviceId", deviceId).orderByAsc("id"))
+                .stream().map(AssetSourceEntity::getId).toList();
+    }
+
     @Override public AssetSource createSource(long deviceId, long owner, String folderPath, Integer fileCount) {
         var row = new AssetSourceEntity();
         row.setUserId(owner);
