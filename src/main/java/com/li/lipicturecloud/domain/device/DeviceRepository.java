@@ -1,6 +1,8 @@
 package com.li.lipicturecloud.domain.device;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,6 +18,7 @@ public interface DeviceRepository {
     Optional<Device> lockDevice(long deviceId);
     void revokeDevice(long deviceId, Instant now);
     List<Long> sourceIdsOfDevice(long deviceId);
+    Set<Long> liveSources(Collection<Long> sourceIds);
     AssetSource createSource(long deviceId, long owner, String folderPath, Integer fileCount);
     void updateSource(long sourceId, SourceStatus status, Instant now);
 

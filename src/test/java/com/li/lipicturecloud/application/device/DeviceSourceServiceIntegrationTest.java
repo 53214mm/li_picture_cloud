@@ -30,6 +30,7 @@ class DeviceSourceServiceIntegrationTest {
     @MockitoBean RecallIndex index;
     @Autowired DeviceRepository devices;
     @Autowired DeviceSourceService service;
+    @Autowired DeviceSourceLookup lookup;
     @Autowired JdbcTemplate jdbc;
     @Autowired WebApplicationContext context;
     @Autowired ObjectMapper json;
@@ -66,6 +67,17 @@ class DeviceSourceServiceIntegrationTest {
         long current = service.authorize(device, FOLDER, 1).sourceId();
         service.removeDevice(7, device.deviceId());
         assertThat(service.removeDevice(7, device.deviceId())).contains(java.util.List.of(old, current));
+    }
+
+    @Test void liveLookupExcludesRevokedAndMissingAndRetainsPausedAndOffline() {
+        long old = service.authorize(device, FOLDER, 1).sourceId();
+        service.revoke(device);
+        long current = service.authorize(device, FOLDER, 1).sourceId();
+        for (String status : java.util.List.of("ACTIVE","PAUSED","UNAVAILABLE")) {
+            service.changeStatus(device, status);
+            assertThat(lookup.liveSources(java.util.List.of(old,current,-1L))).containsExactly(current);
+        }
+        assertThat(lookup.liveSources(java.util.List.of())).isEmpty();
     }
 
     @Test void authorizeCreatesActiveSource() {

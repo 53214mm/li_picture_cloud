@@ -26,6 +26,10 @@ import java.time.Clock;
 @ConditionalOnProperty(name = "app.device.enabled", havingValue = "true")
 @EnableConfigurationProperties(DeviceProperties.class)
 public class DeviceConfiguration {
+    @Bean DeviceSourceLookup deviceSourceLookup(DeviceRepository devices) {
+        return devices::liveSources;
+    }
+
     @Bean DeviceAssetDeletionService deviceAssetDeletionService(DeviceRepository devices, AssetRepository assets,
             ObjectProvider<RecallIndex> index) {
         return new DeviceAssetDeletionService(devices, assets, required(index));

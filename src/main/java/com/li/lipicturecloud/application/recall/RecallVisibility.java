@@ -18,6 +18,11 @@ public class RecallVisibility {
     private final PictureMapper pictures;
 
     private final DocumentMapper documents;
+    private final DeviceSourceLookup sources;
+
+    public RecallVisibility(AssetRepository assets, PictureMapper pictures, DocumentMapper documents) {
+        this(assets, pictures, documents, null);
+    }
 
     Map<Long, CurrentSegment> currentSegments(RecallSearch search, RecallScope scope, List<Long> ids) {
         var visible = load(search, scope, ids);
@@ -38,6 +43,13 @@ public class RecallVisibility {
         Map<Long,Asset> valid=assets.findByIds(ids).stream().filter(a -> a.status()==AssetStatus.READY &&
                 ready.contains(s.segmentOf().get(a.id())) && (a.origin()==AssetOrigin.DEVICE ? a.ownerUserId()==scope.userId()
                         : scope.spaceIds().contains(a.spaceId()))).collect(Collectors.toMap(Asset::id, Function.identity()));
+        if (sources != null) {
+            Set<Long> idsToCheck = valid.values().stream().filter(a -> a.origin() == AssetOrigin.DEVICE)
+                    .map(Asset::sourceId).filter(Objects::nonNull).collect(Collectors.toSet());
+            Set<Long> live = idsToCheck.isEmpty() ? Set.of() : sources.liveSources(idsToCheck);
+            valid.values().removeIf(a -> a.origin() == AssetOrigin.DEVICE
+                    && (a.sourceId() == null || !live.contains(a.sourceId())));
+        }
         List<Long> cloud=valid.values().stream().map(Asset::pictureId).filter(Objects::nonNull).toList();
         Map<Long,Picture> images=new HashMap<>();
         if(!cloud.isEmpty()) pictures.selectByIds(cloud).forEach(p -> images.put(p.getId(),p));

@@ -12,6 +12,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +61,13 @@ public class MybatisDeviceRepository implements DeviceRepository {
                 .map(s -> new AssetSource(s.getId(), s.getUserId(), s.getDeviceId(), s.getFolderPath(),
                         SourceStatus.valueOf(s.getStatus()), s.getFileCountHint(), s.getCreateTime(),
                         s.getUpdateTime(), s.getRevokedAt()));
+    }
+
+    @Override public Set<Long> liveSources(Collection<Long> sourceIds) {
+        if (sourceIds.isEmpty()) return Set.of();
+        return Set.copyOf(sources.selectList(new QueryWrapper<AssetSourceEntity>().select("id")
+                        .in("id", sourceIds).ne("status", SourceStatus.REVOKED.name()))
+                .stream().map(AssetSourceEntity::getId).toList());
     }
 
     @Override public boolean lockActiveSource(long sourceId) {

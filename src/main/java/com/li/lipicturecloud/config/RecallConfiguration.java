@@ -10,6 +10,7 @@ import com.li.lipicturecloud.manager.CosManager;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -20,6 +21,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Set;
 
 @Configuration(proxyBeanMethods=false)
 @EnableConfigurationProperties(RecallProperties.class)
@@ -119,8 +121,9 @@ public class RecallConfiguration {
             return new java.util.concurrent.ThreadPoolExecutor(size,size,0,java.util.concurrent.TimeUnit.SECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(capacity),Thread.ofPlatform().name(prefix,1).factory());
         }
-        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures, com.li.lipicturecloud.mapper.DocumentMapper documents) {
-            return new RecallVisibility(assets, pictures, documents);
+        @Bean RecallVisibility recallVisibility(AssetRepository assets, PictureMapper pictures,
+                com.li.lipicturecloud.mapper.DocumentMapper documents, ObjectProvider<DeviceSourceLookup> sources) {
+            return new RecallVisibility(assets, pictures, documents, sources.getIfAvailable(() -> ids -> Set.of()));
         }
         @Bean RecallJudgeRunner recallRunner(RecallVisibility visibility, RecallScopeResolver scopes, JudgeModel judge,
                 RecallSearchStore store, ModelUsageService usage, Clock clock, RecallProperties config,
