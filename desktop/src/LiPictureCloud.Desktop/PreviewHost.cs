@@ -18,8 +18,8 @@ internal sealed class PreviewHost : IDisposable
         document = new(site);
         if (accounts != null && session != null)
             channel = new(document,accounts,()=>session.Current?.Preview,paths,new ThumbnailMaker());
-        // Cover every scheme, port, source kind and credential form. Filter on parsed host before taking a deferral.
-        web.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.All);
+        // Match all schemes and ports. Reserved checks the actual host, ignoring matches in query strings.
+        web.AddWebResourceRequestedFilter("*device.lipicturecloud.local*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.All);
         web.WebResourceRequested += Requested;
         web.NavigationStarting += (_,e) => document.Start(e.NavigationId);
         web.NavigationCompleted += (_,e) => document.Complete(e.NavigationId,e.IsSuccess,web.Source);
