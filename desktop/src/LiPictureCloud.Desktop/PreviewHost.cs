@@ -60,13 +60,15 @@ internal sealed class PreviewHost : IDisposable
     private void Complete(CoreWebView2WebResourceRequestedEventArgs request)
     {
         if (!pending.Remove(request,out var deferral)) return;
-        try { deferral.Complete(); }
+        // WebView2 completes the deferred request inside Dispose. Calling Complete too throws E_ILLEGAL_METHOD_CALL.
+        try { deferral.Dispose(); }
         catch (Exception) when (lifetime.IsCancellationRequested) { }
-        finally { deferral.Dispose(); }
     }
 
     public void Dispose()
     {
+        // Closing a WinForms window and leaving the owning using block can both dispose it.
+        if (lifetime.IsCancellationRequested) return;
         lifetime.Cancel();
         web.WebResourceRequested -= Requested;
         foreach (var request in pending.Keys.ToArray()) Complete(request);
