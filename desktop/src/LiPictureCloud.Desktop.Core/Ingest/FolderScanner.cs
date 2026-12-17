@@ -6,12 +6,26 @@ namespace LiPictureCloud.Desktop.Core.Ingest;
 public sealed class RootUnavailableException : IOException;
 
 public sealed class FolderScanner(string directory, LocalIndex index,
-    Func<string, CancellationToken, Task<string>>? hash = null)
+    Func<string, CancellationToken, Task<string>>? hash = null, Func<long>? clock = null,
+    Func<int, CancellationToken, Task>? delay = null)
 {
     private readonly string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-    private readonly StabilityGate gate = new();
+    private readonly StabilityGate gate = new(delay);
+    private readonly Func<long> now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
-    public async Task ScanAsync(CancellationToken token = default)
+    public async Task<ScanOutcome> ScanAndConfirmAsync(CancellationToken token = default)
+    {
+        long started = now();
+        var outcome = await ScanAsync(token);
+        if (outcome == ScanOutcome.Removed)
+        {
+            index.MarkMissing(now());
+            index.ConfirmMissing(started);
+        }
+        return outcome;
+    }
+
+    public async Task<ScanOutcome> ScanAsync(CancellationToken token = default)
     {
         EnsureAvailable();
         var round = index.StartScan();
@@ -25,9 +39,16 @@ public sealed class FolderScanner(string directory, LocalIndex index,
         {
             throw new RootUnavailableException();
         }
+        // Enumeration skips inaccessible subfolders. Verify each previously indexed path separately.
+        foreach (string old in index.Unseen(round))
+        {
+            token.ThrowIfCancellationRequested();
+            if (ImageFiles.Inspect(root,Path.Combine(root,old)) != ImageFiles.Access.Missing)
+                index.Seen(old,round);
+        }
         token.ThrowIfCancellationRequested();
         EnsureAvailable();
-        index.FinishScan(round);
+        return index.FinishScan(round,now());
     }
 
     private void EnsureAvailable()
@@ -38,17 +59,28 @@ public sealed class FolderScanner(string directory, LocalIndex index,
         { throw new RootUnavailableException(); }
     }
 
-    public Task UpdateAsync(string path, CancellationToken token = default)
+    // True requests a full scan. Do not consume a burst of missing paths ahead of the mass-loss check.
+    public async Task<bool> UpdateAsync(string path, CancellationToken token = default)
     {
         EnsureAvailable();
-        return IndexAsync(path, index.ScanRound, token);
+        if (!ImageFiles.Inside(root,path) || !ImageFiles.IsImage(path)) return false;
+        if (ImageFiles.Inspect(root,path) == ImageFiles.Access.Missing)
+        {
+            EnsureAvailable();
+            if (index.FileCount >= 20) return true;
+            index.RemovePath(Path.GetRelativePath(root,path));
+        }
+        else await IndexAsync(path, index.ScanRound, token);
+        EnsureAvailable();
+        index.MarkMissing(now());
+        return false;
     }
 
     private async Task IndexAsync(string path, long round, CancellationToken token)
     {
         if (!ImageFiles.Inside(root, path) || !ImageFiles.IsImage(path)) return;
         string relative = Path.GetRelativePath(root, path);
-        if (!ImageFiles.CanRead(root, path)) { index.RemovePath(relative); return; }
+        if (!ImageFiles.CanRead(root, path)) return;
         try
         {
             var file = new FileInfo(path);
@@ -69,8 +101,10 @@ public sealed class FolderScanner(string directory, LocalIndex index,
             if (file.Exists && file.Length == size && file.LastWriteTimeUtc.Ticks == time)
                 index.Record(relative, size, time, digest, round);
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
-        { index.RemovePath(relative); }
-        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020)) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Only the final existence check of a completed scan can drop the old path.
+            if (ImageFiles.Inspect(root,path) != ImageFiles.Access.Missing) index.Seen(relative,round);
+        }
     }
 }

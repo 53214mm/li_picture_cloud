@@ -48,6 +48,9 @@ internal sealed class TrayController : IDisposable
         }
     }
 
+    internal void Alert(string message) =>
+        tray.ShowBalloonTip(5000, "LiPictureCloud", message, ToolTipIcon.Warning);
+
     internal void AttachSource(SourceControls controls, CancellationToken lifetime, DesktopLog log)
     {
         var toggle = new ToolStripMenuItem("暂停自动整理") { Enabled = false };

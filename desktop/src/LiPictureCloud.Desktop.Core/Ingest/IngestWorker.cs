@@ -59,7 +59,8 @@ public sealed class IngestWorker
             {
                 var candidate = Path.Combine(root, relative);
                 if (ImageFiles.CanRead(root, candidate)) { path = candidate; break; }
-                if (!File.Exists(candidate)) db.RemovePath(relative);
+                if (ImageFiles.Inspect(root, candidate) == ImageFiles.Access.Missing)
+                    FileChanged?.Invoke(candidate);
             }
             if (path == null) { db.DiscardOrphan(item); return; }
             var image = await preparer.PrepareAsync(path, item.Hash, token);

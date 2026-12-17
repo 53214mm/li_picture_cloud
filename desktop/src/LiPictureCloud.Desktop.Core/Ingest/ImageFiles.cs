@@ -23,20 +23,25 @@ public static class ImageFiles
     }
 
     // Watcher events and old index entries do not inherit EnumerationOptions.
-    public static bool CanRead(string root, string path)
+    public enum Access { Available, Missing, Unreadable }
+    public static bool CanRead(string root, string path) => Inspect(root,path) == Access.Available;
+
+    public static Access Inspect(string root, string path)
     {
-        if (!Inside(root, path) || !IsImage(path)) return false;
+        if (!Inside(root, path) || !IsImage(path) || !SafeRoot(root)) return Access.Unreadable;
         try
         {
-            var current = Path.GetFullPath(path);
-            while (!current.Equals(root, StringComparison.OrdinalIgnoreCase))
+            var current = root;
+            foreach (string part in Path.GetRelativePath(root,path).Split(Path.DirectorySeparatorChar))
             {
-                if ((File.GetAttributes(current) & Excluded) != 0) return false;
-                current = Path.GetDirectoryName(current) ?? throw new IOException();
+                current = Path.Combine(current,part);
+                if ((File.GetAttributes(current) & Excluded) != 0) return Access.Unreadable;
             }
-            return SafeRoot(root);
+            return Access.Available;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        { return Access.Missing; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Access.Unreadable; }
     }
 
     public static bool SafeRoot(string root)

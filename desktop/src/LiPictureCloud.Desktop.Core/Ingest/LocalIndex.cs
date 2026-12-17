@@ -3,8 +3,9 @@ using Microsoft.Data.Sqlite;
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
 public record IndexCounts(int Ready, int Pending, int Failed);
+public enum ScanOutcome { Held, Removed }
 public record IndexedContent(string Hash, string State, int Attempts, string? Error, long NextAttemptAt,
-    long CapturedAt, string FileName, long? AssetId)
+    long CapturedAt, string FileName, long? AssetId, long? MissingSince = null)
 {
     public override string ToString() => State;
 }
@@ -83,19 +84,42 @@ public sealed class LocalIndex : IDisposable
         {
             using var tx = connection.BeginTransaction();
             if (Meta("sourceId") is string old && old != id.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                Exec("DELETE FROM file; DELETE FROM content; DELETE FROM meta WHERE key='quotaUntil';");
+                Exec("DELETE FROM file; DELETE FROM content; DELETE FROM meta WHERE key IN ('quotaUntil','massMissingRound','heldUntil','statusBeforeUnavailable');");
             Exec("INSERT OR REPLACE INTO meta VALUES ('sourceId',$0),('root',$1),('sourceStatus',$2)", id, root, status);
             tx.Commit();
         }
     }
 
     public long ScanRound => long.Parse(Meta("scanRound")!);
+    public int FileCount => Query("SELECT count(*) FROM file", r => r.GetInt32(0)).Single();
+    public long? HeldUntil => long.TryParse(Meta("heldUntil"), out var time) ? time : null;
+    public List<string> Unseen(long round) => Query("SELECT path FROM file WHERE seen_scan<$0",r => r.GetString(0),round);
+    public void Seen(string path, long round) => Exec("UPDATE file SET seen_scan=$1 WHERE path=$0",path,round);
     public long StartScan()
     {
+        SetMeta("knownFiles", FileCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Exec("UPDATE meta SET value=value+1 WHERE key='scanRound'");
         return ScanRound;
     }
-    public void FinishScan(long round) => Exec("DELETE FROM file WHERE seen_scan<$0", round);
+    public ScanOutcome FinishScan(long round, long? now = null)
+    {
+        lock (sync)
+        {
+            using var tx = connection.BeginTransaction();
+            var known = int.Parse(Meta("knownFiles")!);
+            var missing = Query("SELECT count(*) FROM file WHERE seen_scan<$0",r => r.GetInt32(0),round).Single();
+            var time = now ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (known >= 20 && missing > known / 2 && (HeldUntil is not long due || time < due))
+            {
+                Exec("INSERT OR IGNORE INTO meta VALUES('massMissingRound',$0),('heldUntil',$1)",round,time+60);
+                tx.Commit();
+                return ScanOutcome.Held;
+            }
+            Exec("DELETE FROM file WHERE seen_scan<$0; DELETE FROM meta WHERE key IN ('massMissingRound','heldUntil')",round);
+            tx.Commit();
+            return ScanOutcome.Removed;
+        }
+    }
     public void RemovePath(string path) => Exec("DELETE FROM file WHERE path=$0", path);
     public bool Touch(string path, long size, long mtime, long round) =>
         Exec("UPDATE file SET seen_scan=$3 WHERE path=$0 AND size=$1 AND mtime=$2", path, size, mtime, round) != 0;
@@ -111,6 +135,7 @@ public sealed class LocalIndex : IDisposable
                 INSERT OR IGNORE INTO content(hash,state,captured_at,file_name,last_error)
                 VALUES($0,$1,$2,$3,$4)
                 """, hash, error == null ? "pending" : "failed", mtime, Path.GetFileName(path), error);
+            Exec("UPDATE content SET missing_since=NULL WHERE hash=$0 AND missing_since IS NOT NULL",hash);
             tx.Commit();
         }
         if (added > 0) Changed?.Invoke();
@@ -124,10 +149,75 @@ public sealed class LocalIndex : IDisposable
                count(*) FILTER(WHERE state='failed') FROM content
         """, r => new IndexCounts(r.GetInt32(0), r.GetInt32(1), r.GetInt32(2))).Single();
 
-    private const string SelectContent = "SELECT hash,state,attempts,last_error,next_attempt_at,captured_at,file_name,asset_id FROM content ";
+    public bool HasUntrackedReady => Query("""
+        SELECT EXISTS(SELECT 1 FROM content WHERE state='ready' AND missing_since IS NULL
+          AND NOT EXISTS(SELECT 1 FROM file WHERE file.hash=content.hash))
+        """, r => r.GetBoolean(0)).Single();
+
+    public long? NextConfirmation => Query("""
+        SELECT missing_since+31 FROM content WHERE state='ready' AND missing_since IS NOT NULL
+        ORDER BY missing_since LIMIT 1
+        """, r => (long?)r.GetInt64(0)).SingleOrDefault();
+
+    public int MarkMissing(long now)
+    {
+        int tracked, dropped;
+        lock (sync)
+        {
+            using var tx = connection.BeginTransaction();
+            dropped = Exec("""
+                DELETE FROM content WHERE state IN ('pending','failed') AND asset_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM file WHERE file.hash=content.hash)
+                """);
+            tracked = Exec("""
+                UPDATE content SET missing_since=$0 WHERE state='ready' AND asset_id IS NOT NULL
+                AND missing_since IS NULL AND NOT EXISTS (SELECT 1 FROM file WHERE file.hash=content.hash)
+                """,now);
+            tx.Commit();
+        }
+        if (dropped + tracked > 0) Changed?.Invoke();
+        return tracked;
+    }
+
+    public int ConfirmMissing(long scanStartedAt)
+    {
+        int count = Exec("""
+            UPDATE content SET state='deleting', attempts=0, next_attempt_at=0
+            WHERE state='ready' AND asset_id IS NOT NULL AND missing_since<=$0
+            AND NOT EXISTS (SELECT 1 FROM file WHERE file.hash=content.hash)
+            """,scanStartedAt-30);
+        if (count > 0) Changed?.Invoke();
+        return count;
+    }
+
+    public IndexedContent? ClaimDeletion(long now) => Query(SelectContent + """
+        WHERE state='deleting' AND next_attempt_at<=$0 ORDER BY missing_since,hash LIMIT 1
+        """,ReadContent,now).SingleOrDefault();
+
+    public void DeletionFailed(string hash,long next) =>
+        Exec("UPDATE content SET attempts=attempts+1,next_attempt_at=$1 WHERE hash=$0 AND state='deleting'",hash,next);
+
+    public void Deleted(string hash)
+    {
+        lock (sync)
+        {
+            using var tx = connection.BeginTransaction();
+            var path = Paths(hash).FirstOrDefault();
+            if (path == null) Exec("DELETE FROM content WHERE hash=$0 AND state='deleting'",hash);
+            else Exec("""
+                UPDATE content SET state='pending',asset_id=NULL,attempts=0,next_attempt_at=0,last_error=NULL,
+                missing_since=NULL,file_name=$1,captured_at=(SELECT mtime FROM file WHERE path=$2)
+                WHERE hash=$0 AND state='deleting'
+                """,hash,Path.GetFileName(path),path);
+            tx.Commit();
+        }
+        Changed?.Invoke();
+    }
+
+    private const string SelectContent = "SELECT hash,state,attempts,last_error,next_attempt_at,captured_at,file_name,asset_id,missing_since FROM content ";
     private static IndexedContent ReadContent(SqliteDataReader r) => new(r.GetString(0), r.GetString(1),
         r.GetInt32(2), r.IsDBNull(3) ? null : r.GetString(3), r.GetInt64(4), r.GetInt64(5),
-        r.GetString(6), r.IsDBNull(7) ? null : r.GetInt64(7));
+        r.GetString(6), r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8));
     public IndexedContent? Find(string hash) => Query(SelectContent + "WHERE hash=$0", ReadContent, hash).SingleOrDefault();
     public IndexedContent? Claim(long now)
     {

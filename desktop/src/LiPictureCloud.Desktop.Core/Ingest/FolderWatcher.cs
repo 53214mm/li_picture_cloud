@@ -9,7 +9,12 @@ public sealed class FolderWatcher : IDisposable
     private readonly Channel<string?> events = Channel.CreateBounded<string?>(8192);
     private int overflow;
 
-    public FolderWatcher(string root)
+    private readonly TimeProvider time;
+    private readonly ITimer scheduled;
+    private readonly object sync = new();
+    private DateTimeOffset? due;
+
+    public FolderWatcher(string root, TimeProvider? clock = null)
     {
         watcher = new(root)
         {
@@ -23,6 +28,23 @@ public sealed class FolderWatcher : IDisposable
         watcher.Error += (_, _) => RequestScan();
         watcher.EnableRaisingEvents = true;
         periodic = new(_ => RequestScan(), null, TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30));
+        time = clock ?? TimeProvider.System;
+        scheduled = time.CreateTimer(_ =>
+        {
+            lock (sync) due = null;
+            RequestScan();
+        }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    public void RequestScanAfter(TimeSpan delay)
+    {
+        lock (sync)
+        {
+            var next = time.GetUtcNow()+delay;
+            if (due <= next) return;
+            due = next;
+            scheduled.Change(delay,Timeout.InfiniteTimeSpan);
+        }
     }
 
     private void Changed(object sender, FileSystemEventArgs e) => Queue(e.FullPath);
@@ -55,6 +77,7 @@ public sealed class FolderWatcher : IDisposable
     public void Dispose()
     {
         periodic.Dispose();
+        scheduled.Dispose();
         watcher.Dispose();
         events.Writer.TryComplete();
     }

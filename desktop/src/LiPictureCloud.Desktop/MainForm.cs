@@ -117,7 +117,14 @@ internal sealed class MainForm : Form
             if (sources != null)
             {
                 sources.Changed += bridge.MarkChanged;
-                statusTimer.Tick += (_, _) => bridge.PublishStatus();
+                bool warned = false;
+                statusTimer.Tick += (_, _) =>
+                {
+                    bridge.PublishStatus();
+                    bool held = sources.Current?.MassMissing == true;
+                    if (held && !warned) tray.Alert("文件夹里大量图片不见了，暂不同步删除");
+                    warned = held;
+                };
                 statusTimer.Start();
             }
             web.NavigationCompleted += async (_, e) =>

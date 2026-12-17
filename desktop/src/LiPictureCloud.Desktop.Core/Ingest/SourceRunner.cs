@@ -17,6 +17,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     public string? Status => status;
     public string? Root { get; private set; }
     public bool Scanning { get; private set; }
+    public bool MassMissing { get; private set; }
     public bool Stopped => lifetime.IsCancellationRequested;
     public bool OcrUnavailable => worker?.OcrUnavailable == true;
     public long QuotaUntil => worker?.QuotaUntil ?? 0;
@@ -143,8 +144,11 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                 {
                     if (await changes is { } pathsChanged)
                     {
-                        await Parallel.ForEachAsync(pathsChanged, token,
-                            (path, ct) => new ValueTask(scanner.UpdateAsync(path, ct)));
+                        await Parallel.ForEachAsync(pathsChanged, token, async (path, ct) =>
+                        {
+                            if (await scanner.UpdateAsync(path, ct)) watcher.RequestScan();
+                        });
+                        ScheduleConfirmation();
                     }
                     else
                     {
@@ -160,6 +164,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                 if (await Task.WhenAny(uploads, changes) == changes) continue;
                 var worked = await uploads;
                 uploads = null;
+                if (worked.Any(x => x) && db.HasUntrackedReady) watcher.RequestScan();
                 if (!worked.Any(x => x)) await Task.WhenAny(changes, Task.Delay(500, token));
             }
         }
@@ -177,13 +182,20 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     private void Notify() => Changed?.Invoke();
 
+    private void ScheduleConfirmation()
+    {
+        if ((db!.HeldUntil ?? db.NextConfirmation) is long due)
+            watcher!.RequestScanAfter(TimeSpan.FromSeconds(Math.Max(1, due - DateTimeOffset.UtcNow.ToUnixTimeSeconds())));
+    }
+
     private async Task ScanAsync(FolderScanner scanner, CancellationToken token)
     {
         Scanning = true;
         Notify();
         try
         {
-            await scanner.ScanAsync(token);
+            MassMissing = await scanner.ScanAndConfirmAsync(token) == ScanOutcome.Held;
+            ScheduleConfirmation();
             await StartupReconcile.RunAsync(db!, client, credential.Token, token);
         }
         finally { Scanning = false; Notify(); }
