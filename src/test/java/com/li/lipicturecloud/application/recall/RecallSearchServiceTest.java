@@ -24,6 +24,59 @@ import static org.mockito.Mockito.*;
 @ActiveProfiles("test")
 @Transactional
 class RecallSearchServiceTest {
+    private final DeviceSourceLookup.Detailed details = mock(DeviceSourceLookup.Detailed.class);
+
+    private void savedDevice(long owner, String status) {
+        var write = assets.createDeviceProcessing(owner,37,"f".repeat(64),"test.png",now,640,480,u,"flash","brief-v1");
+        assets.markDeviceReady(write.assetId());
+        when(details.describe(99,Set.of(37L))).thenReturn(Map.of(37L,new DeviceSourceView(37,91,"工作站",status)));
+        service = new RecallSearchService(user -> new RecallScope(user,spaces.get()),assets,index,
+                new RecallVisibility(assets,pictures,documents,details),quota,texts -> List.of(v),picker,store,
+                mock(ModelUsageService.class),Clock.fixed(now,ZoneOffset.UTC),Runnable::run,Duration.ofSeconds(1),
+                "flash",classifier,judge,intentExecutor,Runnable::run,config);
+        store.save(new RecallSearch("saved",99,"线索",now,RecallSearch.View.ONE,List.of(write.assetId()),
+                Map.of(),Map.of(write.assetId(),write.segmentId()),0));
+        store.savePick("saved", new PickResult(PickResult.State.DONE,List.of(new PickModel.Pick(1,"理由")),null,now));
+        progress("saved",JudgeProgress.State.DONE,1,now);
+    }
+
+    @Test void deviceItemCarriesDeviceFields() {
+        savedDevice(99,"ACTIVE");
+        for (var view : List.of("one","many")) {
+            var item = service.get(99,"saved",view).items().getFirst();
+            assertThat(item.deviceId()).isEqualTo(91L);
+            assertThat(item.deviceName()).isEqualTo("工作站");
+            assertThat(item.sourceStatus()).isEqualTo("ACTIVE");
+            assertThat(item.thumbnailUrl()).isNull();
+        }
+        when(details.describe(99,Set.of(37L))).thenReturn(Map.of());
+        for (var view : List.of("one","many")) assertThat(service.get(99,"saved",view).items()).isEmpty();
+    }
+
+    @Test void unavailableSourceStillReturnsTextWithStatus() {
+        savedDevice(99,"UNAVAILABLE");
+        var item = service.get(99,"saved","one").items().getFirst();
+        assertThat(item.sourceStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(item.reason()).isEqualTo("理由");
+    }
+
+    @Test void otherUsersDeviceAssetNeverAppears() {
+        savedDevice(100,"ACTIVE");
+        for (var view : List.of("one","many")) assertThat(service.get(99,"saved",view).items()).isEmpty();
+        verifyNoInteractions(details);
+    }
+
+    @Test void cloudAndPdfItemsHaveNullDeviceFields() {
+        pdf(4);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
+        var items = service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one").items();
+        assertThat(items).extracting(RecallResultItem::kind).contains("IMAGE","PDF");
+        assertThat(items).allSatisfy(item -> {
+            assertThat(item.deviceId()).isNull();
+            assertThat(item.deviceName()).isNull();
+            assertThat(item.sourceStatus()).isNull();
+        });
+    }
     @Autowired AssetRepository assets;
     final float[] v={1,0};
     final Understanding u=new Understanding("晶石报错","IDE","蓝色","错误",List.of());

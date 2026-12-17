@@ -70,6 +70,19 @@ public class MybatisDeviceRepository implements DeviceRepository {
                 .stream().map(AssetSourceEntity::getId).toList());
     }
 
+    @Override public List<SourceDevice> describeSources(long userId, Collection<Long> sourceIds) {
+        if (sourceIds.isEmpty()) return List.of();
+        var query = new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc);
+        return query.query("""
+                SELECT s.id, d.id, d.name, s.status
+                FROM asset_source s JOIN device d ON d.id = s.deviceId
+                WHERE s.id IN (:ids) AND s.userId = :owner AND d.userId = :owner
+                  AND d.status = 'ACTIVE' AND s.status IN ('ACTIVE','PAUSED','UNAVAILABLE')
+                """, Map.of("ids", sourceIds, "owner", userId),
+                (rs, i) -> new SourceDevice(rs.getLong(1), rs.getLong(2), rs.getString(3),
+                        SourceStatus.valueOf(rs.getString(4))));
+    }
+
     @Override public List<Long> revokedSourcesWithAssets(int limit) {
         if (limit <= 0) return List.of();
         return jdbc.queryForList("""

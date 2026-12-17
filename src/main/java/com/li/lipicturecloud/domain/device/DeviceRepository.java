@@ -19,6 +19,8 @@ public interface DeviceRepository {
     void revokeDevice(long deviceId, Instant now);
     List<Long> sourceIdsOfDevice(long deviceId);
     Set<Long> liveSources(Collection<Long> sourceIds);
+    record SourceDevice(long sourceId, long deviceId, String name, SourceStatus status) {}
+    List<SourceDevice> describeSources(long userId, Collection<Long> sourceIds);
     List<Long> revokedSourcesWithAssets(int limit);
     AssetSource createSource(long deviceId, long owner, String folderPath, Integer fileCount);
     void updateSource(long sourceId, SourceStatus status, Instant now);

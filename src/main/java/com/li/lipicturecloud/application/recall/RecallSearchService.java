@@ -309,6 +309,14 @@ public class RecallSearchService {
             return new RecallResultItem(id,asset.origin().name(),null,null,null,null,asset.capturedAt(),
                     visible.documents().get(asset.documentId()).getName(),reason,"PDF",asset.documentId(),pages,s.morePagesOf().getOrDefault(id,0));
         }
+        if (asset.origin() == AssetOrigin.DEVICE && asset.sourceId() != null) {
+            var source = visible.sources().get(asset.sourceId());
+            if (source != null) {
+                return new RecallResultItem(id, asset.origin().name(), null, null, asset.width(), asset.height(),
+                        asset.capturedAt(), asset.fileName(), reason, "IMAGE", null, List.of(), 0,
+                        source.deviceId(), source.deviceName(), source.status());
+            }
+        }
         var picture = visible.pictures().get(asset.pictureId());
         String thumbnail = picture == null ? null : picture.getThumbnailUrl();
         if (picture != null && (thumbnail == null || thumbnail.isBlank())) thumbnail = picture.getUrl();

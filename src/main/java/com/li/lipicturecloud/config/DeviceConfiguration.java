@@ -24,6 +24,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import java.time.Clock;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = "app.device.enabled", havingValue = "true")
@@ -38,8 +42,18 @@ public class DeviceConfiguration {
                 new PgDeviceIndexSweeper(new JdbcTemplate(store.pool())), clock);
     }
 
-    @Bean DeviceSourceLookup deviceSourceLookup(DeviceRepository devices) {
-        return devices::liveSources;
+    @Bean DeviceSourceLookup.Detailed deviceSourceLookup(DeviceRepository devices) {
+        return new DeviceSourceLookup.Detailed() {
+            @Override public Set<Long> liveSources(Collection<Long> ids) {
+                return devices.liveSources(ids);
+            }
+
+            @Override public Map<Long,DeviceSourceView> describe(long userId, Collection<Long> ids) {
+                return devices.describeSources(userId, ids).stream().collect(Collectors.toUnmodifiableMap(
+                        DeviceRepository.SourceDevice::sourceId,
+                        row -> new DeviceSourceView(row.sourceId(), row.deviceId(), row.name(), row.status().name())));
+            }
+        };
     }
 
     @Bean DeviceAssetDeletionService deviceAssetDeletionService(DeviceRepository devices, AssetRepository assets,

@@ -12,6 +12,25 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RecallVisibilityTest {
+    @Test void describeIsCalledOnceForDeviceAssets() {
+        var detail = mock(DeviceSourceLookup.Detailed.class);
+        var s = session(device(1,9,3), device(2,9,3), device(3,10,4), device(4,9,5));
+        when(assets.existingReadySegments(anyCollection())).thenReturn(Set.of(101L,102L,103L));
+        var current = new RecallVisibility(assets,pictures,documents,detail);
+        assertThat(current.load(s,scope,s.rankedAssetIds()).assets()).isEmpty();
+        verify(detail,only()).describe(9,Set.of(3L));
+    }
+
+    @Test void deviceViewIsKeptForVisibleAssets() {
+        var detail = mock(DeviceSourceLookup.Detailed.class);
+        var s = session(device(1,9,3),device(2,9,5));
+        var source = new DeviceSourceView(3,42,"笔记本","PAUSED");
+        when(detail.describe(9,Set.of(3L,5L))).thenReturn(Map.of(3L,source));
+        var current = new RecallVisibility(assets,pictures,documents,detail);
+        var visible = current.load(s,scope,s.rankedAssetIds());
+        assertThat(visible.assets()).containsOnlyKeys(1L);
+        assertThat(visible.sources()).containsExactly(entry(3L,source));
+    }
     final AssetRepository assets = mock(AssetRepository.class);
     final PictureMapper pictures = mock(PictureMapper.class);
     final DocumentMapper documents = mock(DocumentMapper.class);

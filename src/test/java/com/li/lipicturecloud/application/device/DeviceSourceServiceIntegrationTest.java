@@ -24,6 +24,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @Transactional
 class DeviceSourceServiceIntegrationTest {
+    @Test void describeJoinsDeviceNameAndSkipsRevoked() {
+        var details = (DeviceSourceLookup.Detailed) lookup;
+        long old = service.authorize(device,FOLDER,1).sourceId();
+        service.revoke(device);
+        long current = service.authorize(device,FOLDER,1).sourceId();
+        var ids = java.util.List.of(old,current,-1L);
+        for (String status : java.util.List.of("ACTIVE","PAUSED","UNAVAILABLE")) {
+            service.changeStatus(device,status);
+            assertThat(details.describe(7,ids)).containsExactly(
+                    entry(current,new DeviceSourceView(current,device.deviceId(),"test",status)));
+        }
+        assertThat(details.describe(8,ids)).isEmpty();
+        assertThat(details.describe(7,java.util.List.of())).isEmpty();
+        jdbc.update("UPDATE asset_source SET userId=8 WHERE id=?",current);
+        assertThat(details.describe(7,ids)).isEmpty();
+        assertThat(details.describe(8,ids)).isEmpty();
+        jdbc.update("UPDATE asset_source SET userId=7 WHERE id=?",current);
+        jdbc.update("UPDATE device SET status='REVOKED' WHERE id=?",device.deviceId());
+        assertThat(details.describe(7,ids)).isEmpty();
+    }
     @MockitoBean UnderstandingModel model;
     @MockitoBean RecallEmbedder embedder;
     @MockitoBean RecallQuota quota;
