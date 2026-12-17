@@ -66,10 +66,18 @@ internal sealed class MainForm : Form
     {
         try
         {
-            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: paths.WebView2);
-            if (IsDisposed) return;
-            await browser.EnsureCoreWebView2Async(env);
-            if (IsDisposed) return;
+            int attempt = 1;
+            await RetryPolicy.RunAsync(async () =>
+            {
+                if (IsDisposed || exiting) return;
+                var env = await CoreWebView2Environment.CreateAsync(userDataFolder: paths.WebView2);
+                if (!IsDisposed && !exiting) await browser.EnsureCoreWebView2Async(env);
+            }, WebViewStartup.IsDataFolderBusy, WebViewStartup.Delays, delay =>
+            {
+                log.WebViewRetry(++attempt);
+                return Task.Delay(delay, lifetime.Token);
+            });
+            if (IsDisposed || exiting) return;
             var web = browser.CoreWebView2;
             web.NavigationStarting += (_, e) => e.Cancel = !AllowNavigation(e.Uri);
             web.FrameNavigationStarting += (_, e) =>
