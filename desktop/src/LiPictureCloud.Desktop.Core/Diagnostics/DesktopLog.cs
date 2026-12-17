@@ -64,6 +64,9 @@ public sealed class DesktopLog(string directory)
         }
     }
 
+    public void ConfirmationDeferralExpired(int count) =>
+        Append("confirm_deferral_expired", FormattableString.Invariant($" count={count}"));
+
     public void WebViewRetry(int attempt)
     {
         if (attempt is >= 2 and <= 5)

@@ -85,7 +85,7 @@ public sealed class LocalIndex : IDisposable
         {
             using var tx = connection.BeginTransaction();
             if (Meta("sourceId") is string old && old != id.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                Exec("DELETE FROM file; DELETE FROM content; DELETE FROM meta WHERE key IN ('quotaUntil','massMissingRound','heldUntil','statusBeforeUnavailable');");
+                Exec("DELETE FROM file; DELETE FROM content; DELETE FROM meta WHERE key IN ('quotaUntil','massMissingRound','heldUntil','statusBeforeUnavailable','confirmDeferredSince');");
             Exec("INSERT OR REPLACE INTO meta VALUES ('sourceId',$0),('root',$1),('sourceStatus',$2)", id, root, status);
             tx.Commit();
         }
@@ -136,7 +136,9 @@ public sealed class LocalIndex : IDisposable
                 INSERT OR IGNORE INTO content(hash,state,captured_at,file_name,last_error)
                 VALUES($0,$1,$2,$3,$4)
                 """, hash, error == null ? "pending" : "failed", mtime, Path.GetFileName(path), error);
-            Exec("UPDATE content SET missing_since=NULL WHERE hash=$0 AND missing_since IS NOT NULL",hash);
+            if (Exec("UPDATE content SET missing_since=NULL WHERE hash=$0 AND missing_since IS NOT NULL",hash) > 0
+                && NextConfirmation == null)
+                ClearConfirmationDeferral();
             tx.Commit();
         }
         if (added > 0) Changed?.Invoke();
@@ -154,6 +156,16 @@ public sealed class LocalIndex : IDisposable
         SELECT EXISTS(SELECT 1 FROM content WHERE state='ready' AND missing_since IS NULL
           AND NOT EXISTS(SELECT 1 FROM file WHERE file.hash=content.hash))
         """, r => r.GetBoolean(0)).Single();
+
+    private const string DeferredSince = "confirmDeferredSince";
+    private const int MaxDeferralSeconds = 10 * 60;
+    public long? ConfirmationDeadline =>
+        long.TryParse(Meta(DeferredSince), out long since) ? since + MaxDeferralSeconds : null;
+
+    public void BeginConfirmationDeferral(long now) =>
+        SetMeta(DeferredSince, now.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    public void ClearConfirmationDeferral() => RemoveMeta(DeferredSince);
 
     public long? NextConfirmation => Query("""
         SELECT missing_since+31 FROM content WHERE state='ready' AND missing_since IS NOT NULL

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using LiPictureCloud.Desktop.Core.Diagnostics;
 
 namespace LiPictureCloud.Desktop.Core.Ingest;
 
@@ -7,24 +8,37 @@ public sealed class RootUnavailableException : IOException;
 
 public sealed class FolderScanner(string directory, LocalIndex index,
     Func<string, CancellationToken, Task<string>>? hash = null, Func<long>? clock = null,
-    Func<int, CancellationToken, Task>? delay = null)
+    Func<int, CancellationToken, Task>? delay = null, DesktopLog? log = null)
 {
     private readonly string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
     private readonly StabilityGate gate = new(delay);
     private readonly Func<long> now = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
     private int unreadable;
-    public bool ConfirmationDeferred => Volatile.Read(ref unreadable) != 0;
+    public bool ConfirmationDeferred { get; private set; }
 
     public async Task<ScanOutcome> ScanAndConfirmAsync(CancellationToken token = default)
     {
         long started = now();
         var outcome = await ScanAsync(token);
-        if (outcome == ScanOutcome.Removed)
+        ConfirmationDeferred = false;
+        if (outcome != ScanOutcome.Removed) return outcome;
+
+        long finished = now();
+        index.MarkMissing(finished);
+        long? deadline = index.ConfirmationDeadline;
+        // Only a due deletion can start the shared grace period. New scans must not renew it.
+        bool blocked = unreadable != 0 && index.NextConfirmation <= started + 1;
+        if (blocked && (deadline == null || finished < deadline))
         {
-            index.MarkMissing(now());
-            if (!ConfirmationDeferred) index.ConfirmMissing(started);
+            if (deadline == null) index.BeginConfirmationDeferral(finished);
+            ConfirmationDeferred = true;
+            return outcome;
         }
+
+        int confirmed = index.ConfirmMissing(started);
+        if (deadline != null) index.ClearConfirmationDeferral();
+        if (blocked && confirmed > 0) log?.ConfirmationDeferralExpired(confirmed);
         return outcome;
     }
 

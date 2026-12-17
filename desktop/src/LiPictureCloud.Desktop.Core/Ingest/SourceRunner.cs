@@ -175,7 +175,8 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                         worker.DeviceRevoked += Revoke;
                         worker.SourceInactive += () => refresh = true;
                         worker.FileChanged += _ => RequestScan();
-                        await MonitorCycleAsync(ct => PumpAsync(new FolderScanner(Root, db, clock: now), started, ct), token);
+                        var scanner = new FolderScanner(Root, db, clock: now, log: new(paths.Logs));
+                        await MonitorCycleAsync(ct => PumpAsync(scanner, started, ct), token);
                     }
                     catch (RootUnavailableException)
                     {
@@ -336,8 +337,12 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     private void ScheduleConfirmation()
     {
-        if ((db!.HeldUntil ?? db.NextConfirmation) is long due)
-            watcher!.RequestScanAfter(TimeSpan.FromSeconds(Math.Max(1, due - now())));
+        long time = now();
+        long? due = db!.HeldUntil;
+        if (due == null)
+            due = db.ConfirmationDeadline is long deadline ? Math.Min(deadline, time + 31) : db.NextConfirmation;
+        if (due is long next)
+            watcher!.RequestScanAfter(TimeSpan.FromSeconds(Math.Max(1, next - time)));
     }
 
     private async Task ScanAsync(FolderScanner scanner, CancellationToken token)
@@ -349,9 +354,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
             MassMissing = await scanner.ScanAndConfirmAsync(token) == ScanOutcome.Held;
             await StartupReconcile.RunAsync(db!, client, credential.Token, token);
             if (db!.HasUntrackedReady) RequestScan();
-            if (scanner.ConfirmationDeferred && !MassMissing)
-                watcher!.RequestScanAfter(TimeSpan.FromSeconds(31));
-            else ScheduleConfirmation();
+            ScheduleConfirmation();
         }
         finally { Scanning = false; Notify(); }
     }

@@ -6,7 +6,8 @@ public class DeletionRulesTests : TempFolder
 {
     long now = 100;
     private string Pictures => Directory.CreateDirectory(Path.Combine(Root, "images")).FullName;
-    private FolderScanner Scanner(LocalIndex db) => new(Pictures, db, clock: () => now, delay: (_,_) => Task.CompletedTask);
+    private FolderScanner Scanner(LocalIndex db) => new(Pictures, db, clock: () => now,
+        delay: (_,_) => Task.CompletedTask, log: new(Path.Combine(Root, "logs")));
     private string Create(string name, string body = "abc") => FileAt("images/" + name,body);
     private const string Hash = FileHasherTests.Digest;
 
@@ -140,6 +141,70 @@ public class DeletionRulesTests : TempFolder
         Assert.Equal(ScanOutcome.Removed,await scan.ScanAndConfirmAsync());
         Assert.Null(db.Meta("massMissingRound"));
         Assert.Equal(25,db.FileCount);
+    }
+
+    [Theory]
+    [InlineData(600)]
+    [InlineData(660)]
+    public async Task LockedUnknownFileCannotBlockOtherDeletionsForever(int elapsed)
+    {
+        using var db = new LocalIndex(Root);
+        File.Delete(await Seed(db));
+        await Scanner(db).ScanAndConfirmAsync();
+        using var locked = File.Open(Create("unrelated.png", "other"), FileMode.Open, FileAccess.Read, FileShare.None);
+        long first = now += 31;
+        await Scanner(db).ScanAndConfirmAsync();
+        now = first + 9 * 60;
+        var scan = Scanner(db);
+        await scan.ScanAndConfirmAsync();
+        Assert.True(scan.ConfirmationDeferred);
+        Assert.Equal(first + 600, db.ConfirmationDeadline);
+        Assert.False(Directory.Exists(Path.Combine(Root, "logs")));
+        Assert.Null(db.ClaimDeletion(now));
+
+        now = first + elapsed;
+        await scan.ScanAndConfirmAsync();
+        Assert.Equal(10, db.ClaimDeletion(now)?.AssetId);
+        Assert.False(scan.ConfirmationDeferred);
+        Assert.Null(db.Meta("confirmDeferredSince"));
+        await scan.ScanAndConfirmAsync();
+        Assert.False(scan.ConfirmationDeferred);
+        string log = Assert.Single(Directory.GetFiles(Path.Combine(Root, "logs")));
+        Assert.Matches(@"^\d{2}:\d{2}:\d{2}\.\d{3} confirm_deferral_expired count=1$",
+            Assert.Single(File.ReadAllLines(log)));
+    }
+
+    [Fact] public async Task ClearingTheLockResetsTheDeferralBeforeExpiry()
+    {
+        using var db = new LocalIndex(Root);
+        File.Delete(await Seed(db));
+        await Scanner(db).ScanAndConfirmAsync();
+        using (File.Open(Create("unknown.png", "other"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            now += 31;
+            await Scanner(db).ScanAndConfirmAsync();
+            Assert.Equal("131", db.Meta("confirmDeferredSince"));
+            now += 60;
+            await Scanner(db).ScanAndConfirmAsync();
+            Assert.Equal("131", db.Meta("confirmDeferredSince"));
+        }
+        await Scanner(db).ScanAndConfirmAsync();
+        Assert.Null(db.Meta("confirmDeferredSince"));
+        Assert.Equal(10, db.ClaimDeletion(now)?.AssetId);
+    }
+
+    [Fact] public async Task RestorationEventClearsDeferralEvenWithAnotherUnreadableFile()
+    {
+        using var db = new LocalIndex(Root);
+        File.Delete(await Seed(db));
+        await Scanner(db).ScanAndConfirmAsync();
+        using var locked = File.Open(Create("unrelated.png", "other"), FileMode.Open, FileAccess.Read, FileShare.None);
+        now += 31;
+        await Scanner(db).ScanAndConfirmAsync();
+        Assert.Equal("131", db.Meta("confirmDeferredSince"));
+        await Scanner(db).UpdateAsync(Create("restored.png"));
+        Assert.Null(db.Meta("confirmDeferredSince"));
+        Assert.Null(db.NextConfirmation);
     }
 
     [Fact] public async Task RestoredButLockedDuringConfirmationDoesNotDelete()
