@@ -39,8 +39,10 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         ? preview : null;
     private void InvalidatePreview()
     {
+        var old = preview;
         preview?.Invalidate();
         preview = null;
+        if (old != null) Notify();
     }
     private void RefreshSource()
     {

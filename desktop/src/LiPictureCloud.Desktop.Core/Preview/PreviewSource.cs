@@ -28,6 +28,13 @@ public sealed class PreviewSource(DeviceCredential credential, long sourceId, st
             if (valid && index.ForceRecheck(relative,hash)) recheck(Path.Combine(root,relative));
     }
 
+    internal string? CachedDigest(string hash)
+    {
+        lock (gate) return valid ? index.Meta("thumb:"+hash) : null;
+    }
+
+    internal void RememberDigest(string hash,string digest) => index.SetMeta("thumb:"+hash,digest);
+
     internal bool Deliver(long id,string hash,string relative,Action action)
     {
         lock (gate) return valid && index.WhileReady(id,hash,relative,action);

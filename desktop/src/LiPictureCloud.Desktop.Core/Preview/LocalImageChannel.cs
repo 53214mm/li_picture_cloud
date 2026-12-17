@@ -45,10 +45,16 @@ public sealed class LocalImageChannel(PreviewDocument document, AccountCoordinat
             await slots.WaitAsync(timeout.Token);
             held = true;
             if (!Current()) return;
-            var result = await Task.Run(()=>ReadAsync(source,id,thumb,timeout.Token),timeout.Token);
+            var cache = thumb ? paths.ThumbFile(device.BoundUserId,id) : null;
+            var result = await Task.Run(()=>ReadAsync(source,id,cache,timeout.Token),timeout.Token);
             if (result == null || timeout.IsCancellationRequested || !Current()) return;
             source.Deliver(id,result.Hash,result.Path,() =>
             {
+                bool Authorized() => !timeout.IsCancellationRequested && Current();
+                if (!Authorized()) return;
+                if (result.NewThumbnail && ThumbnailCache.Publish(cache!,result.Response.Body!,Authorized) is string digest)
+                    source.RememberDigest(result.Hash,digest);
+                if (!Authorized()) return;
                 delivered = true;
                 respond(result.Response);
             });
@@ -62,10 +68,11 @@ public sealed class LocalImageChannel(PreviewDocument document, AccountCoordinat
         }
     }
 
-    private sealed record Result(string Hash,string Path,ChannelResponse Response);
+    private sealed record Result(string Hash,string Path,ChannelResponse Response,bool NewThumbnail = false);
 
-    private async Task<Result?> ReadAsync(PreviewSource source,long id,bool thumb,CancellationToken token)
+    private async Task<Result?> ReadAsync(PreviewSource source,long id,string? cache,CancellationToken token)
     {
+        bool thumb = cache != null;
         var asset = source.Find(id);
         if (asset == null) { log.PreviewFailed(thumb,"missing"); return null; }
         if (!ImageFiles.SafeRoot(source.Root) || !Directory.EnumerateFileSystemEntries(source.Root).Any())
@@ -83,10 +90,12 @@ public sealed class LocalImageChannel(PreviewDocument document, AccountCoordinat
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { continue; }
             if (bytes == null) continue;
-            if (!thumb) return new(asset.Hash,copy.Relative,await PreviewCodec.OriginalAsync(bytes,token));
+            if (cache == null) return new(asset.Hash,copy.Relative,await PreviewCodec.OriginalAsync(bytes,token));
+            if (ThumbnailCache.Read(cache,source.CachedDigest(asset.Hash)) is {} hit)
+                return new(asset.Hash,copy.Relative,new(200,"image/jpeg",hit));
             if (maker == null) return null;
             var jpeg = await maker.MakeAsync(bytes,token);
-            return new(asset.Hash,copy.Relative,new(200,"image/jpeg",jpeg));
+            return new(asset.Hash,copy.Relative,new(200,"image/jpeg",jpeg),true);
         }
         log.PreviewFailed(thumb,changed ? "changed" : "missing");
         return null;

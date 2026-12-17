@@ -43,10 +43,64 @@
         <button data-action="removeSource">移除文件夹</button>
       </div>
       <p id="counts" aria-live="polite"></p>
+      <label>素材编号（逗号分隔）<input id="asset-ids" autocomplete="off"></label>
+      <button id="preview">预览</button>
+      <div id="images" aria-live="polite"></div>
       <pre aria-live="polite">等待发送</pre>
     </section>`
   const get = s => root.querySelector(s)
   const show = text => { get('pre').textContent = text }
+  const urls = new Set()
+  let batch
+  const clearImages = () => {
+    batch?.abort()
+    get('#images').replaceChildren()
+    urls.forEach(url => URL.revokeObjectURL(url))
+    urls.clear()
+  }
+  const preview = async (asset, kind, signal) => {
+    const box = document.createElement('div')
+    const label = document.createElement('div')
+    const title = asset + (kind === 'thumb' ? ' 缩略图' : ' 原图')
+    label.textContent = title + ' 加载中'
+    box.append(label)
+    get('#images').append(box)
+    try {
+      const response = await fetch('https://device.lipicturecloud.local/' + kind + '/' + asset,
+        { mode: 'cors', credentials: 'omit', cache: 'no-store', signal })
+      const type = response.headers.get('Content-Type') || ''
+      label.textContent = title + ' ' + response.status + ' ' + type
+      if (!response.ok || !type.startsWith('image/')) return
+      const body = await response.blob()
+      if (signal.aborted) return
+      const image = new Image()
+      image.crossOrigin = 'anonymous'
+      image.style.cssText = 'max-width:100%;height:auto;cursor:zoom-in'
+      image.alt = title
+      image.onclick = () => {
+        image.style.maxWidth = image.style.maxWidth === '100%' ? 'none' : '100%'
+      }
+      image.src = URL.createObjectURL(body)
+      urls.add(image.src)
+      await image.decode()
+      if (signal.aborted) return
+      label.textContent += ' ' + image.naturalWidth + ' × ' + image.naturalHeight
+      box.append(image)
+    } catch {
+      if (!signal.aborted) label.textContent = title + ' 加载失败'
+    }
+  }
+  get('#preview').onclick = () => {
+    clearImages()
+    const ids = get('#asset-ids').value.split(/[,，]/).map(s => s.trim())
+    if (ids.length > 8 || ids.some(id => !/^[1-9][0-9]{0,18}$/.test(id))) return show('请输入 1 至 8 个素材编号')
+    batch = new AbortController()
+    for (const asset of ids) {
+      preview(asset, 'thumb', batch.signal)
+      preview(asset, 'original', batch.signal)
+    }
+  }
+  window.addEventListener('pagehide', clearImages)
   let pairId, requestId, pickId, selected
   const clearSelection = () => {
     pickId = selected = null
@@ -56,6 +110,11 @@
   const receive = async e => {
     try {
       const message = typeof e.data === 'string' ? JSON.parse(e.data) : e.data
+      if (['sessionChanged', 'deviceRevoked', 'previewsInvalidated', 'paired'].includes(message.type)) {
+        clearImages()
+        get('#asset-ids').value = ''
+      }
+      if (message.type === 'previewsInvalidated') return
       if (message.type === 'sessionChanged') {
         get('#counts').textContent = ''
         clearSelection()
@@ -126,6 +185,8 @@
     web.postMessage({ id: pairId, type: 'pair', payload: {} })
   }
   get('#close').onclick = () => {
+    clearImages()
+    window.removeEventListener('pagehide', clearImages)
     web.removeEventListener('message', receive)
     host.remove()
   }

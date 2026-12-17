@@ -30,8 +30,10 @@ public class LocalImageChannelTests : TempFolder, IAsyncLifetime
     private sealed class Maker : IThumbnailMaker
     {
         public Func<Task>? During;
+        public int Calls;
         public async Task<byte[]> MakeAsync(byte[] source, CancellationToken token)
         {
+            Interlocked.Increment(ref Calls);
             if (During != null) await During();
             return Picture(ImageFormat.Jpeg);
         }
@@ -322,6 +324,67 @@ public class LocalImageChannelTests : TempFolder, IAsyncLifetime
         File.WriteAllBytes(file,[1,2,3]);
         Record("a.png",[1,2,3],46);
         Assert.Equal(404,(await Get(Request("/original/46"))).Status);
+    }
+
+    [Fact] public async Task CacheHitSkipsDecoding()
+    {
+        var first = await Get(Request("/thumb/41"));
+        Assert.Equal(200,first.Status);
+        Assert.Equal(first.Body,File.ReadAllBytes(paths.ThumbFile(7,41)));
+        Assert.Equal(first.Body,(await Get(Request("/thumb/41"))).Body);
+        Assert.Equal(1,maker.Calls);
+    }
+
+    [Fact] public async Task CorruptCacheRebuildsFromSource()
+    {
+        await Get(Request("/thumb/41"));
+        string cache = paths.ThumbFile(7,41);
+        File.WriteAllBytes(cache,Picture(ImageFormat.Jpeg,11,12));
+        var next = await Get(Request("/thumb/41"));
+        Assert.Equal(2,maker.Calls);
+        Assert.Equal(next.Body,File.ReadAllBytes(cache));
+    }
+
+    [Fact] public async Task CacheWriteIsAtomic()
+    {
+        using var cancellation = new CancellationTokenSource();
+        maker.During = () => { cancellation.Cancel(); return Task.CompletedTask; };
+        Assert.Equal(404,(await Get(Request("/thumb/41"),cancellation.Token)).Status);
+        var directory = Path.GetDirectoryName(paths.ThumbFile(7,41))!;
+        Assert.False(Directory.Exists(directory) && Directory.EnumerateFiles(directory).Any());
+    }
+
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task CacheHitButSourceGoneGets404(bool replace)
+    {
+        Assert.Equal(200,(await Get(Request("/thumb/41"))).Status);
+        if (replace)
+        {
+            var bytes = File.ReadAllBytes(file);
+            var time = File.GetLastWriteTimeUtc(file);
+            bytes[^1] ^= 1;
+            File.WriteAllBytes(file,bytes);
+            File.SetLastWriteTimeUtc(file,time);
+        }
+        else File.Delete(file);
+        Assert.Equal(404,(await Get(Request("/thumb/41"))).Status);
+        Assert.Equal(1,maker.Calls);
+    }
+
+    [Fact] public async Task CacheParentJunctionCannotReadOrWriteOutside()
+    {
+        string directory = Path.GetDirectoryName(paths.ThumbFile(7,41))!;
+        string other = Directory.CreateDirectory(Path.Combine(Root,"outside")).FullName;
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+            $"/c mklink /J \"{directory}\" \"{other}\"") { CreateNoWindow=true,UseShellExecute=false })!;
+        await process.WaitForExitAsync();
+        Assert.Equal(0,process.ExitCode);
+        try
+        {
+            await Get(Request("/thumb/41"));
+            Assert.Empty(Directory.GetFiles(other));
+        }
+        finally { Directory.Delete(directory); }
     }
 
     [Fact] public void ChannelHasNoPlatformDependency() =>

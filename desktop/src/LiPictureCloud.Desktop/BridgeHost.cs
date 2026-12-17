@@ -90,6 +90,7 @@ internal sealed class BridgeHost
             dispatcher.Register("removeSource", async _ =>
             {
                 await controls.RemoveSourceAsync(lifetime);
+                Push("previewsInvalidated",null);
                 MarkChanged();
                 return new { };
             });
@@ -117,7 +118,14 @@ internal sealed class BridgeHost
     internal async Task RefreshAsync(string? change = null)
     {
         if (accounts == null || probe == null || lifetime.IsCancellationRequested) return;
-        try { await accounts.RefreshAsync(probe.ProbeAsync, change); }
+        var before = accounts.Credential;
+        try
+        {
+            await accounts.RefreshAsync(probe.ProbeAsync, change);
+            if (before != null && change == null && !lifetime.IsCancellationRequested &&
+                (!ReferenceEquals(before,accounts.Credential) || !accounts.PreviewAllowedFor(before.BoundUserId)))
+                Push("previewsInvalidated",null);
+        }
         catch (Exception ex) { log.Failure(DesktopEvent.AccountStateFailed, ex); }
         finally { MarkChanged(); }
     }
@@ -132,6 +140,8 @@ internal sealed class BridgeHost
         {
             var state = controls.Status();
             if (state == previous || !policy.IsSiteOrigin(web.Source)) return;
+            if (previous?.SourceStatus != null && (state.SourceStatus == null || state.Ready < previous.Ready))
+                Push("previewsInvalidated",null);
             Push("statusChanged", state);
             previous = state;
             lastPush = Environment.TickCount64;

@@ -255,6 +255,7 @@ public sealed class LocalIndex : IDisposable
         lock (sync)
         {
             using var tx = connection.BeginTransaction();
+            RemoveMeta("thumb:"+hash);
             var path = Paths(hash).FirstOrDefault();
             if (path == null) Exec("DELETE FROM content WHERE hash=$0 AND state='deleting'",hash);
             else Exec("""

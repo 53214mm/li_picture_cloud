@@ -17,7 +17,8 @@ internal sealed class PreviewHost : IDisposable
     {
         this.web = web;
         document = new(site);
-        if (accounts != null && session != null) channel = new(document,accounts,()=>session.Current?.Preview,paths);
+        if (accounts != null && session != null)
+            channel = new(document,accounts,()=>session.Current?.Preview,paths,new ThumbnailMaker());
         // Cover every scheme, port, source kind and credential form. Filter on parsed host before taking a deferral.
         web.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.All);
         web.WebResourceRequested += Requested;

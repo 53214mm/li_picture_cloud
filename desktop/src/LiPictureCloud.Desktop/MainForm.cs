@@ -127,6 +127,18 @@ internal sealed class MainForm : Form
             if (sources != null)
             {
                 sources.Changed += bridge.MarkChanged;
+                var ui = SynchronizationContext.Current!;
+                var activePreview = sources.Current?.Preview;
+                sources.Changed += () =>
+                {
+                    if (sources.Current?.Preview == activePreview) return;
+                    ui.Post(_ =>
+                    {
+                        if (exiting || IsDisposed || sources.Current?.Preview == activePreview) return;
+                        if (activePreview != null) bridge.Push("previewsInvalidated",null);
+                        activePreview = sources.Current?.Preview;
+                    },null);
+                };
                 sources.DeviceRevoked += () =>
                 {
                     if (exiting || IsDisposed) return;
