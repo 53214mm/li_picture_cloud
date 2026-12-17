@@ -9,10 +9,10 @@ internal sealed class TrayController : IDisposable
     private readonly ContextMenuStrip menu = new();
     private readonly NotifyIcon tray;
 
-    public TrayController(Icon icon, Action open, Action exit, Autostart autostart, DesktopLog log)
+    public TrayController(Icon icon, Action open, Action find, Action exit, Autostart autostart, DesktopLog log)
     {
         menu.Items.Add("打开", null, (_, _) => open());
-        menu.Items.Add("找截图", null, (_, _) => open());
+        menu.Items.Add("找截图", null, (_, _) => find());
         var startup = new ToolStripMenuItem("登录 Windows 后自动启动");
         menu.Items.Add(startup);
         menu.Opening += (_, _) => UpdateStartup(toggle: false);

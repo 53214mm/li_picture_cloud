@@ -27,6 +27,7 @@
     </style>
     <section aria-label="桥接调试面板">
       <header>桥接调试面板<button id="close" aria-label="关闭">×</button></header>
+      <label>托盘找截图 <input id="recall-focus" type="text" autocomplete="off"></label>
       <label>消息类型<select><option>hello</option></select></label>
       <label>参数 JSON<textarea rows="3" spellcheck="false">{}</textarea></label>
       <button id="send">发送</button>
@@ -101,6 +102,7 @@
     }
   }
   window.addEventListener('pagehide', clearImages)
+  let challenge
   let pairId, requestId, pickId, selected
   const clearSelection = () => {
     pickId = selected = null
@@ -110,6 +112,16 @@
   const receive = async e => {
     try {
       const message = typeof e.data === 'string' ? JSON.parse(e.data) : e.data
+      if (message.type === 'recallChallenge') {
+        challenge = message.payload.challenge
+        web.postMessage({ type: 'recallReady', payload: { challenge } })
+        return
+      }
+      if (message.type === 'focusRecall') {
+        get('#recall-focus').focus()
+        show('收到 focusRecall')
+        return
+      }
       if (['sessionChanged', 'deviceRevoked', 'previewsInvalidated', 'paired'].includes(message.type)) {
         clearImages()
         get('#asset-ids').value = ''
@@ -159,6 +171,7 @@
     } catch { show('无法解析回复') }
   }
   web.addEventListener('message', receive)
+  web.postMessage({ type: 'recallSubscribe', payload: {} })
   root.querySelectorAll('[data-action]').forEach(button => {
     button.onclick = () => {
       if (button.dataset.action === 'removeSource' && !confirm('移除文件夹并清除其整理记录？本机原文件会保留。')) return
@@ -185,6 +198,7 @@
     web.postMessage({ id: pairId, type: 'pair', payload: {} })
   }
   get('#close').onclick = () => {
+    if (challenge) web.postMessage({ type: 'recallUnsubscribe', payload: { challenge } })
     clearImages()
     window.removeEventListener('pagehide', clearImages)
     web.removeEventListener('message', receive)

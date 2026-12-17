@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
+using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Ingest;
@@ -21,6 +22,7 @@ internal sealed class MainForm : Form
     private readonly TrayController tray;
     private readonly Icon windowIcon;
     private readonly Icon trayIcon;
+    private readonly PendingSignal recall = new();
     private BridgeHost? bridge;
     private PreviewHost? preview;
     private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
@@ -51,7 +53,7 @@ internal sealed class MainForm : Form
         Controls.Add(browser);
         autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
             Program.IsDebugBuild);
-        tray = new TrayController(trayIcon, ShowFromTray, Exit, autostart, log);
+        tray = new TrayController(trayIcon, ShowFromTray, FocusRecall, Exit, autostart, log);
 #if DEBUG
         tray.AddPanel(async () =>
         {
@@ -123,7 +125,8 @@ internal sealed class MainForm : Form
                 if (IsDisposed || exiting) return;
             }
             preview = new PreviewHost(web,options.SiteOrigin,accounts,sources,paths);
-            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls, lifetime.Token);
+            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls,
+                lifetime.Token, recall, () => browser.Focus());
             if (sources != null)
             {
                 sources.Changed += bridge.MarkChanged;
@@ -220,6 +223,14 @@ internal sealed class MainForm : Form
         log.Write(DesktopEvent.Activated);
     }
 
+    internal void FocusRecall()
+    {
+        if (exiting || IsDisposed) return;
+        ShowFromTray();
+        browser.Focus();
+        if (recall.Request()) bridge?.PushFocusRecall();
+    }
+
     private void Exit()
     {
         exiting = true;
@@ -285,6 +296,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
+            recall.Close();
             probeTimer.Dispose();
             statusTimer.Dispose();
             if (!lifetime.IsCancellationRequested) lifetime.Cancel();

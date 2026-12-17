@@ -15,6 +15,7 @@ internal sealed class BridgeHost
     private readonly CoreWebView2 web;
     private readonly NavigationPolicy policy;
     private readonly DesktopLog log;
+    private readonly Action focusBrowser;
     private readonly BridgeDispatcher dispatcher;
     private ulong navigationId;
     private readonly AccountCoordinator? accounts;
@@ -27,8 +28,9 @@ internal sealed class BridgeHost
 
     internal BridgeHost(CoreWebView2 web, NavigationPolicy policy, DesktopOptions options, DesktopLog log,
         AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders,
-        SourceControls? controls, CancellationToken lifetime)
+        SourceControls? controls, CancellationToken lifetime, PendingSignal recall, Action focusBrowser)
     {
+        this.focusBrowser = focusBrowser;
         this.web = web;
         this.policy = policy;
         this.log = log;
@@ -103,9 +105,36 @@ internal sealed class BridgeHost
                     return new { };
                 });
         }
+        void Invite()
+        {
+            if (recall.Challenge != null && !lifetime.IsCancellationRequested)
+                Push("recallChallenge",new { challenge = recall.Challenge });
+        }
+        dispatcher.Register("recallSubscribe", _ =>
+        {
+            Invite();
+            return Task.FromResult<object?>(null);
+        });
+        dispatcher.Register("recallReady", payload =>
+        {
+            if (recall.Listen(payload.GetProperty("challenge").GetString())) PushFocusRecall();
+            return Task.FromResult<object?>(null);
+        });
+        dispatcher.Register("recallUnsubscribe", payload =>
+        {
+            recall.Unlisten(payload.GetProperty("challenge").GetString());
+            return Task.FromResult<object?>(null);
+        });
+        web.NavigationCompleted += (_,e) =>
+        {
+            if (lifetime.IsCancellationRequested || navigationId != e.NavigationId) return;
+            recall.Complete(e.NavigationId,e.IsSuccess && policy.IsSiteOrigin(web.Source));
+            Invite();
+        };
         web.NavigationStarting += (_, e) =>
         {
             if (e.Cancel) return;
+            recall.Start(e.NavigationId,policy.IsSiteOrigin(e.Uri));
             navigationId = e.NavigationId;
             previous = null;
             MarkChanged();
@@ -184,6 +213,13 @@ internal sealed class BridgeHost
                 web.PostWebMessageAsString(reply);
         }
         catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
+    }
+
+    internal void PushFocusRecall()
+    {
+        if (lifetime.IsCancellationRequested || !policy.IsSiteOrigin(web.Source)) return;
+        focusBrowser();
+        Push("focusRecall",null);
     }
 
     internal void Push(string type, object? payload)
