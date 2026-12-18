@@ -142,7 +142,9 @@ public class RecallConfiguration {
         @Bean RecallAssets recallAssets(AssetRepository assets,RecallIndex index,RecallWorker worker,Clock clock) {
             return new DefaultRecallAssets(assets,index,worker,clock);
         }
-        @Bean RecallWorker recallWorker(AssetRepository assets,AssetUnderstandingService service,DocumentUnderstandingService documents,RecallIndex index,
-                Clock clock,RecallProperties p) { return new RecallWorker(assets,service,documents,index,clock,p.workers()); }
+        @Bean RecallWorker recallWorker(AssetRepository assets,AssetUnderstandingService service,DocumentUnderstandingService documents,
+                TextDocumentIndexService texts,RecallIndex index,Clock clock,RecallProperties p) {
+            return new RecallWorker(assets,service,documents,texts,index,clock,p.workers());
+        }
     }
 }

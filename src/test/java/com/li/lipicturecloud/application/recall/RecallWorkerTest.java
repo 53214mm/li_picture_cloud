@@ -79,4 +79,65 @@ class RecallWorkerTest {
         verify(documents).process(eq(10L),anyString());
         verify(service).process(eq(20L),anyString());
     }
+
+    final TextDocumentIndexService texts = mock(TextDocumentIndexService.class);
+    final RecallWorker both = new RecallWorker(assets, service, documents, texts, index, Clock.systemUTC(), 2, scheduler, pool);
+    final List<Runnable> queued = new ArrayList<>();
+
+    /** 跑一轮：tick 后把派出的任务执行完，文档通道随之空出。 */
+    void round() {
+        queued.clear();
+        both.tick();
+        queued.forEach(Runnable::run);
+    }
+
+    void queues(List<Long> pdfIds, List<Long> textIds) {
+        when(assets.findDue(any(), eq(1), eq(AssetKind.PDF))).thenReturn(pdfIds);
+        when(assets.findDue(any(), eq(1), eq(AssetKind.TEXT))).thenReturn(textIds);
+        doAnswer(c -> queued.add(c.getArgument(0))).when(pool).execute(any());
+    }
+
+    @Test void pdfAndTextTakeTurnsWhenBothKeepArriving() {
+        queues(List.of(10L), List.of(30L));
+        when(assets.claim(anyLong(), anyString(), any(), any())).thenReturn(true);
+        var order = inOrder(documents, texts);
+        for (int i = 0; i < 2; i++) {
+            round();
+            round();
+        }
+        order.verify(documents).process(eq(10L), anyString());
+        order.verify(texts).process(eq(30L), anyString());
+        order.verify(documents).process(eq(10L), anyString());
+        order.verify(texts).process(eq(30L), anyString());
+    }
+
+    @Test void onlyOneKindWaitingKeepsTheLaneBusyWithIt() {
+        queues(List.of(), List.of(30L));
+        when(assets.claim(anyLong(), anyString(), any(), any())).thenReturn(true);
+        round(); round(); round();
+        verify(texts, times(3)).process(eq(30L), anyString());
+        verifyNoInteractions(documents);
+    }
+
+    @Test void documentLaneHoldsOneAtATimeAndImagesStillFlow() {
+        queues(List.of(10L), List.of(30L));
+        when(assets.findDue(any(), eq(1), eq(AssetKind.IMAGE))).thenReturn(List.of(1L));
+        when(assets.claim(anyLong(), anyString(), any(), any())).thenReturn(true);
+        doAnswer(c -> queued.add(c.getArgument(0))).when(pool).execute(any());
+        both.tick();                                         // 文档通道领 1 份，剩下 1 个位置给图片
+        both.tick();                                         // 位置已满，不再领
+        verify(assets, times(1)).claim(eq(10L), anyString(), any(), any());
+        verify(assets, never()).claim(eq(30L), anyString(), any(), any());
+        verify(assets, times(1)).claim(eq(1L), anyString(), any(), any());
+    }
+
+    @Test void lostClaimFallsBackToTheOtherKindWithoutExtraAttempts() {
+        queues(List.of(10L), List.of(30L));
+        when(assets.claim(eq(10L), anyString(), any(), any())).thenReturn(false);    // PDF 被另一实例抢走
+        when(assets.claim(eq(30L), anyString(), any(), any())).thenReturn(true);
+        round();
+        verify(texts).process(eq(30L), anyString());
+        verify(assets, times(1)).claim(eq(10L), anyString(), any(), any());           // 每份只领一次，attempts 只在领到时加 1
+        verify(assets, times(1)).claim(eq(30L), anyString(), any(), any());
+    }
 }
