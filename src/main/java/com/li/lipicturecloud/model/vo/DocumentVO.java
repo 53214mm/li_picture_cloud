@@ -15,6 +15,14 @@ public class DocumentVO {
     private Date createTime;
     private String recallStatus;
     private Integer readyPages;
+    /** 整理失败时给用户看的原因；其他状态为 null（需求038 D-19）。 */
+    private String failReason;
+
+    public static DocumentVO of(Document document, String status, Integer readyPages, String failReason) {
+        DocumentVO result = of(document, status, readyPages);
+        result.setFailReason(failReason);
+        return result;
+    }
 
     public static DocumentVO of(Document document, String status, Integer readyPages) {
         DocumentVO result = new DocumentVO();
