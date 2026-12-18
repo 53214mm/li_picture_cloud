@@ -1,4 +1,6 @@
 import test from 'node:test'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { URL } from 'node:url'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -109,4 +111,25 @@ test('文本文档有独立阅读路由，结果卡有文本分支', async () =>
   const recall = await source('views/RecallView.vue')
   assert.match(recall, /item\.kind === 'TEXT'/)
   assert.match(recall, /sectionLink\(item\.documentId, section\)/)
+})
+
+test('文档卡查看链接以第一条为准，额外数量独占一行，零余数不占行', async () => {
+  const view = await source('views/RecallView.vue')
+  const branch = view.match(/<template v-else-if="item\.kind === 'TEXT'">([\s\S]*?)<\/template>/)[1]
+  for (const exact of [true, false]) {
+    const first = { blockNo: 2, exact, offset: -3, length: 6 }
+    for (const morePages of [0, 2]) {
+      const item = { documentId: '9', fileName: '样本', sections: [first, { blockNo: 3, exact: !exact }], morePages }
+      const app = createSSRApp({
+        template: branch,
+        setup: () => ({ item, formatLabel, primaryBlockLink, sectionLink })
+      })
+      app.component('RouterLink', { props: ['to'], template: '<a :href="to.path"><slot /></a>' })
+      const html = await renderToString(app)
+      assert.ok(html.includes('aria-label="查看《样本》的' + (exact ? '命中段落' : '相关段落') + '"'))
+      assert.equal(html.includes('class="text-more"'), morePages > 0)
+      if (morePages) assert.ok(html.includes(exact ? '另已定位 2 处' : '另有 2 段可能相关'))
+    }
+  }
+  assert.match(view, /\.text-more\s*\{\s*display:\s*block/)
 })
