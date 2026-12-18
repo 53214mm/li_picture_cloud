@@ -7,7 +7,10 @@
     <span v-if="busy" role="status">正在上传 {{ progress }}%</span>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !loaded">正在读取文档…</p>
-    <p v-else-if="loaded && !rows.length && !error">还没有上传文档。可以上传 PDF、Word（.docx）、Markdown（.md）或 TXT，绫页整理好后就能按内容找回。</p>
+    <p v-else-if="loaded && !rows.length && !error">
+      <template v-if="can('picture:upload')">还没有上传文档。可以上传 PDF、Word（.docx）、Markdown（.md）或 TXT，绫页整理好后就能按内容找回。</template>
+      <template v-else>这里还没有文档。可联系空间管理员或编辑者上传。</template>
+    </p>
     <ul v-else class="documents">
       <li v-for="doc in rows" :key="doc.id">
         <div>
@@ -17,7 +20,7 @@
         <span :title="pdfStatusTitle(doc.recallStatus, doc.readyPages, doc.pageCount)">
           {{ pdfStatusLabel(doc.recallStatus, doc.readyPages, doc.pageCount) }}
         </span>
-        <small v-if="doc.recallStatus==='FAILED' && doc.failReason" class="fail-reason">{{ doc.failReason }}</small>
+        <small v-if="doc.recallStatus==='FAILED' && doc.failReason" class="fail-reason">{{ failureReason(doc.failReason) }}</small>
         <button v-if="doc.recallStatus==='FAILED' && can('picture:edit')" class="btn btn-outline btn-sm" @click="change(doc,false)">重试</button>
         <button v-if="can('picture:delete')" class="btn btn-outline btn-sm" @click="change(doc,true)">删除</button>
       </li>
@@ -44,6 +47,11 @@ const page = ref(1), total = ref(0), rows = ref([]), error = ref('')
 const busy = ref(false), progress = ref(0), loading = ref(false), loaded = ref(false)
 const can = permission => hasPermission(props.permissions,permission)
 let active = true, sequence = 0, timer, deadline = 0
+
+// 保留服务端的失败原因，只对没有编辑权的成员省去固定的重试建议。
+function failureReason(message) {
+  return can('picture:edit') ? message : message.replace(/，可以稍后重试$/, '。请联系空间管理员或编辑者处理。')
+}
 
 function showRequestError(e) {
   if (!active) return
