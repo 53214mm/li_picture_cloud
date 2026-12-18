@@ -1,22 +1,23 @@
 <template>
   <section aria-label="空间文档">
     <label v-if="can('picture:upload')" class="btn btn-outline btn-sm">
-      上传 PDF
-      <input type="file" accept="application/pdf,.pdf" :disabled="busy" @change="upload">
+      上传文档
+      <input type="file" :accept="DOCUMENT_ACCEPT" :disabled="busy" @change="upload">
     </label>
     <span v-if="busy" role="status">正在上传 {{ progress }}%</span>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !loaded">正在读取文档…</p>
-    <p v-else-if="loaded && !rows.length && !error">还没有上传 PDF。上传后，绫页会逐页整理，之后可以用内容找回。</p>
+    <p v-else-if="loaded && !rows.length && !error">还没有上传文档。可以上传 PDF、Word（.docx）、Markdown（.md）或 TXT，绫页整理好后就能按内容找回。</p>
     <ul v-else class="documents">
       <li v-for="doc in rows" :key="doc.id">
         <div>
-          <RouterLink :to="pageLink(doc.id,1)">{{ doc.name }}</RouterLink>
-          <small>{{ doc.pageCount }} 页 · {{ formatSize(doc.fileSize) }} · {{ formatDate(doc.createTime) }}</small>
+          <RouterLink :to="documentLink(doc)">{{ doc.name }}</RouterLink>
+          <small>{{ isTextDocument(doc.format) ? formatLabel(doc.format) : doc.pageCount + ' 页' }} · {{ formatSize(doc.fileSize) }} · {{ formatDate(doc.createTime) }}</small>
         </div>
         <span :title="pdfStatusTitle(doc.recallStatus, doc.readyPages, doc.pageCount)">
           {{ pdfStatusLabel(doc.recallStatus, doc.readyPages, doc.pageCount) }}
         </span>
+        <small v-if="doc.recallStatus==='FAILED' && doc.failReason" class="fail-reason">{{ doc.failReason }}</small>
         <button v-if="doc.recallStatus==='FAILED' && can('picture:edit')" class="btn btn-outline btn-sm" @click="change(doc,false)">重试</button>
         <button v-if="can('picture:delete')" class="btn btn-outline btn-sm" @click="change(doc,true)">删除</button>
       </li>
@@ -33,7 +34,8 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { listDocuments, uploadDocument, deleteDocument, retryDocumentRecall } from '@/api/document'
 import { hasPermission } from '@/utils/spaceAccess'
-import { pageLink, pdfStatusLabel, pdfStatusTitle } from '@/utils/documentPage'
+import { pdfStatusLabel, pdfStatusTitle } from '@/utils/documentPage'
+import { DOCUMENT_ACCEPT, checkDocumentFile, documentLink, formatLabel, isTextDocument } from '@/utils/textDocument'
 import { formatDate, formatSize } from '@/constants/space'
 
 const props = defineProps({ spaceId: { type: [Number,String], required: true }, permissions: { type: Array, required: true } })
@@ -84,8 +86,8 @@ async function upload(event) {
   const file = event.target.files[0]
   event.target.value = ''
   if (!file) return
-  if (!file.name.toLowerCase().endsWith('.pdf')) { error.value='只能上传 PDF 文件'; return }
-  if (file.size>20*1024*1024) { error.value='PDF 不能超过 20MB'; return }
+  const problem = checkDocumentFile(file)
+  if (problem) { error.value = problem; return }
   busy.value=true
   progress.value=0
   try {
@@ -123,4 +125,5 @@ label:focus-within { outline: 2px solid currentColor; }
 .documents li { border-bottom: 1px solid var(--gray-200); }
 .documents li div { flex: 1 1 16rem; overflow-wrap: anywhere; }
 small { display: block; margin-top: .25rem; }
+.fail-reason { display: block; color: var(--gray-700); }
 </style>

@@ -28,7 +28,7 @@ export function groupByDay(items, { now = new Date() } = {}) {
 }
 
 function hasDocument(items) {
-  return Array.isArray(items) && items.some(item => item?.kind === 'PDF')
+  return Array.isArray(items) && items.some(item => item?.kind === 'PDF' || item?.kind === 'TEXT')
 }
 
 export function groupByBatchAndDay(items, options) {

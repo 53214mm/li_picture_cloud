@@ -12,3 +12,4 @@ export const getDocument = (id) => request.get('/document/get/vo', { params: { i
 export const deleteDocument = (id) => request.post('/document/delete', { id })
 export const retryDocumentRecall = (id) => request.post(`/recall/documents/${id}/retry`)
 export const documentFileUrl = (id) => `/api/document/${id}/file`
+export const getDocumentContent = (id) => request.get(`/document/${id}/content`)

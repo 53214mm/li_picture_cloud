@@ -46,7 +46,7 @@ test('空间管理、上传和创建空间用素材标注共享的数量额度',
   assert.match(manage, /<span>素材<\/span>\s*<span>{{ sp\.totalCount }} \/ {{ sp\.maxCount }}/)
   assert.match(upload, /（{{ sp\.totalCount }}\/{{ sp\.maxCount }} 个素材）/)
   assert.match(create, /最多素材数/)
-  assert.match(create, /title="图片和 PDF 各算 1 个"/)
+  assert.match(create, /title="图片和文档各算 1 个"/)
   assert.doesNotMatch(manage, /<span>图片<\/span>/)
   assert.doesNotMatch(upload, /{{ sp\.maxCount }} 张(?:图片)?）/)
   assert.doesNotMatch(create, /最多图片数/)

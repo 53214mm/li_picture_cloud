@@ -67,3 +67,9 @@ test('续看的段标题：段里有 PDF 时用"条结果"', () => {
     { now: new Date('2026-12-09') })
   assert.deepEqual(parts.map(part => part.title), ['', '继续看 · 又找到 2 条结果', '继续看 · 又找到 1 张'])
 })
+
+test('文本文档及图文混排按条计数', () => {
+  const doc = { kind: 'TEXT' }
+  assert.equal(countText({ shown: 1, total: null, items: [doc] }), '已显示 1 条结果')
+  assert.equal(countText({ shown: 2, total: 3, items: [{ kind: 'IMAGE' }, doc] }), '共 3 条结果，已显示 2 条')
+})

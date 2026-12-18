@@ -39,7 +39,7 @@
                 <span class="level-check" v-if="form.spaceLevel === lv.value">✓</span>
               </div>
               <div class="level-stats">
-                <div class="lv-stat" title="图片和 PDF 各算 1 个">
+                <div class="lv-stat" title="图片和文档各算 1 个">
                   <span class="lv-val">{{ lv.maxCount }}</span>
                   <span class="lv-label">最多素材数</span>
                 </div>
