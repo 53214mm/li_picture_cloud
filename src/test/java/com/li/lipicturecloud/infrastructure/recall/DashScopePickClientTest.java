@@ -81,4 +81,18 @@ class DashScopePickClientTest {
         server.expect(requestTo(uri)).andRespond(withSuccess(response(List.of(),"没有找到"),MediaType.APPLICATION_JSON));
         var r=client.pick("猫",List.of());assertThat(r.picks()).isEmpty();assertThat(r.note()).isEqualTo("没有找到");
     }
+    @Test void textHintsOnlyAccompanyTextAndFollowPdfHints() throws Exception {
+        var u = new Understanding("正文", "", "", "说明", List.of());
+        var text = new PickModel.Candidate(1, Instant.EPOCH, u, true, true);
+        var pdf = new PickModel.Candidate(2, Instant.EPOCH, u, true);
+        server.expect(requestTo(uri)).andExpect(req -> assertThat(promptOf(req))
+                .contains(DashScopePickClient.TEXT_HINT).doesNotContain(DashScopePickClient.DOCUMENT_HINT))
+                .andRespond(withSuccess(response(List.of(), ""), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(uri)).andExpect(req -> assertThat(promptOf(req))
+                .containsSubsequence(DashScopePickClient.DOCUMENT_HINT, DashScopePickClient.TEXT_HINT))
+                .andRespond(withSuccess(response(List.of(), ""), MediaType.APPLICATION_JSON));
+        client.pick("线索", List.of(text));
+        client.pick("线索", List.of(text, pdf));
+        server.verify();
+    }
 }

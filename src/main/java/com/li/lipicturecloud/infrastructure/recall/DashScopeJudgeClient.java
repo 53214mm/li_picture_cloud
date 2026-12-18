@@ -8,6 +8,9 @@ import java.util.stream.Collectors;
 public class DashScopeJudgeClient implements JudgeModel {
     static final String PROMPT_VERSION = "judge-v1";
     static final String DOCUMENT_PROMPT_VERSION = "judge-v1-doc1";
+    static final String TEXT_PROMPT_VERSION = "judge-v1-text1";
+    static final String TEXT_HINT = "\n有些候选是用户 Word、Markdown 或文本文件里的一段原文，它们的「说明」以「Word 文档《文件名》」「Markdown 文档《文件名》」或「文本文件《文件名》」开头；"
+            + "这些候选的理由要写成原文里的内容（例如\"原文提到……\"），不要写\"图中\"\"图片\"，也不要写页码。";
     static final String DOCUMENT_HINT = "\n有些候选是用户 PDF 文档里的某一页，它们的「说明」以「PDF 文档《文件名》第 N 页」开头；"
             + "这些候选的理由要写成文档或原文里的内容（例如\"原文提到……\"），不要写\"图中\"\"图片\"。";
     static final String JUDGE_PROMPT = """
@@ -35,7 +38,9 @@ public class DashScopeJudgeClient implements JudgeModel {
     public Result judge(String query, List<Candidate> candidates) {
         var batch = candidates.stream().limit(20).toList();
         String lines = batch.stream().map(this::line).collect(Collectors.joining("\n"));
-        String hint = batch.stream().anyMatch(Candidate::document) ? DOCUMENT_HINT : "";
+        boolean hasPdf = batch.stream().anyMatch(c -> c.document() && !c.textDocument());
+        boolean hasText = batch.stream().anyMatch(Candidate::textDocument);
+        String hint = (hasPdf ? DOCUMENT_HINT : "") + (hasText ? TEXT_HINT : "");
         var reply = caller.chat(model, JUDGE_PROMPT.formatted(query, hint, lines), 1200);
         var entries = reply.content().path("match");
         if (!entries.isArray()) throw new RetryableException("PARSE_ERROR");

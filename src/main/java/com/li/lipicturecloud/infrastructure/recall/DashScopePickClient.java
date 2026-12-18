@@ -10,6 +10,9 @@ import java.util.stream.Collectors;
 public class DashScopePickClient implements PickModel {
     static final String PROMPT_VERSION = "pick-v2";
     static final String DOCUMENT_PROMPT_VERSION = "pick-v2-doc1";
+    static final String TEXT_PROMPT_VERSION = "pick-v2-text1";
+    static final String TEXT_HINT = "\n有些候选是用户 Word、Markdown 或文本文件里的一段原文，它们的「说明」以「Word 文档《文件名》」「Markdown 文档《文件名》」或「文本文件《文件名》」开头，后面可能带「所在标题」。"
+            + "提到这些候选时说文档名和原文内容，不要称为图片，也不要说第几页；没有找到时，note 说没有找到相符的内容。";
     static final String DOCUMENT_HINT = "\n有些候选是用户 PDF 文档里的某一页，它们的「说明」以「PDF 文档《文件名》第 N 页」开头。"
             + "提到这些候选时说文档和第几页，不要称为图片；没有找到时，note 说没有找到相符的内容，不要说没有找到图片。";
     static final String PICK_PROMPT = """
@@ -32,8 +35,10 @@ public class DashScopePickClient implements PickModel {
     @Override public Result pick(String query,List<Candidate> candidates) {
         var supplied=candidates.stream().limit(20).toList();
         String lines=supplied.stream().map(this::line).collect(Collectors.joining("\n"));
-        boolean hasDocument = supplied.stream().anyMatch(Candidate::document);
-        var reply = caller.chat(model, PICK_PROMPT.formatted(query, hasDocument ? DOCUMENT_HINT : "", lines), 1200);
+        boolean hasPdf = supplied.stream().anyMatch(c -> c.document() && !c.textDocument());
+        boolean hasText = supplied.stream().anyMatch(Candidate::textDocument);
+        String hint = (hasPdf ? DOCUMENT_HINT : "") + (hasText ? TEXT_HINT : "");
+        var reply = caller.chat(model, PICK_PROMPT.formatted(query, hint, lines), 1200);
         var raw=reply.content().path("picks");
         if(!raw.isArray()) throw new IllegalStateException("PICK_PARSE_ERROR");
         Set<Integer> valid=supplied.stream().map(Candidate::number).collect(Collectors.toSet());
