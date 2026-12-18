@@ -340,6 +340,21 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    public long createTextDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt) {
+        long id = IdWorker.getId();
+        assets.insertTextDocument(id, ownerUserId, spaceId, documentId, fileName, capturedAt, clock.instant());
+        return id;
+    }
+
+    @Override
+    public Map<Long, String> failCodesByDocumentIds(Collection<Long> documentIds) {
+        if (documentIds.isEmpty()) return Map.of();
+        return assets.selectList(new QueryWrapper<AssetEntity>().select("documentId", "failCode")
+                        .in("documentId", documentIds).eq("status", "FAILED").isNotNull("failCode")).stream()
+                .collect(Collectors.toMap(AssetEntity::getDocumentId, AssetEntity::getFailCode));
+    }
+
+    @Override
     public long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt) {
         long id = IdWorker.getId();
         assets.insertDocument(id, ownerUserId, spaceId, documentId, fileName, capturedAt, clock.instant());

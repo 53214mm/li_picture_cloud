@@ -54,6 +54,11 @@ public interface AssetRepository {
     /** worker 发现源图消失时，只有当前领取者可以请求删除。 */
     boolean markDeletingIfClaimed(long id, String token);
 
+    /** 新建文本文档素材（kind=TEXT，PENDING）。同一份文档重复调用会抛 DuplicateKeyException（需求038）。 */
+    long createTextDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
+    /** 文档 id → 整理失败代码，只含 FAILED 且有代码的；供文档列表批量显示失败原因（需求038 D-19）。 */
+    Map<Long, String> failCodesByDocumentIds(Collection<Long> documentIds);
+
     /** 新建 PDF 素材（PENDING）。同一份文档重复调用会抛 DuplicateKeyException。 */
     long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
     Optional<Asset> findByDocumentId(long documentId);

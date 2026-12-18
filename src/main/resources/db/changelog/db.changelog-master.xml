@@ -42,4 +42,5 @@
     <include file="changes/2026-12-02-recall-asset-claim.xml" relativeToChangelogFile="true"/>
     <include file="changes/2026-12-11-document.xml" relativeToChangelogFile="true"/>
     <include file="changes/2026-12-16-device.xml" relativeToChangelogFile="true"/>
+    <include file="changes/2026-12-17-text-document.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

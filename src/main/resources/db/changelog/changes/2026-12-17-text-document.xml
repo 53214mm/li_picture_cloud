@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- 需求038：文档格式；素材类型加 TEXT（docx / md / txt 共用，DECISIONS D-03）。 -->
+    <changeSet id="20261217-01" author="li-picture-cloud">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <not><columnExists tableName="document" columnName="format"/></not>
+        </preConditions>
+        <addColumn tableName="document">
+            <column name="format" type="VARCHAR(8)" defaultValue="PDF"><constraints nullable="false"/></column>
+        </addColumn>
+    </changeSet>
+    <!-- MySQL 8.0.19+：先删旧 CHECK。约束不存在（例如早期版本忽略了 CHECK）时跳过。 -->
+    <changeSet id="20261217-02" author="li-picture-cloud" dbms="mysql">
+        <preConditions onFail="MARK_RAN" onError="HALT">
+            <sqlCheck expectedResult="1">SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS
+                WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_asset_kind'</sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE asset DROP CHECK ck_asset_kind</sql>
+    </changeSet>
+    <changeSet id="20261217-03" author="li-picture-cloud" dbms="h2">
+        <sql>ALTER TABLE asset DROP CONSTRAINT IF EXISTS ck_asset_kind</sql>
+    </changeSet>
+    <changeSet id="20261217-04" author="li-picture-cloud">
+        <sql>ALTER TABLE asset ADD CONSTRAINT ck_asset_kind CHECK (kind IN ('IMAGE', 'PDF', 'TEXT'))</sql>
+    </changeSet>
+</databaseChangeLog>

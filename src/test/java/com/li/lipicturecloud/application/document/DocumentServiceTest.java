@@ -66,6 +66,12 @@ class DocumentServiceTest {
                 .containsEntry("totalcount", 1L).containsEntry("totalsize", vo.getFileSize());
     }
 
+    @Test void pdfUploadsAreRecordedAsPdfFormat() throws Exception {
+        var vo = service.upload(pdf("a.pdf", 2), 5L, 99L);
+        assertThat(vo.getFormat()).isEqualTo("PDF");
+        assertThat(jdbc.queryForObject("SELECT format FROM document WHERE id = ?", String.class, vo.getId())).isEqualTo("PDF");
+    }
+
     @ParameterizedTest
     @CsvSource({"g.txt,只能上传 PDF 文件", "fake.pdf,文件不是有效的 PDF", "locked.pdf,暂不支持需要密码才能打开的 PDF",
                 "many.pdf,PDF 最多 100 页"})

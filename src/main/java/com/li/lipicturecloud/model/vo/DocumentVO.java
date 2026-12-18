@@ -9,6 +9,7 @@ public class DocumentVO {
     private Long id;
     private Long spaceId;
     private String name;
+    private String format;
     private Long fileSize;
     private Integer pageCount;
     private Date createTime;
@@ -20,6 +21,7 @@ public class DocumentVO {
         result.setId(document.getId());
         result.setSpaceId(document.getSpaceId());
         result.setName(document.getName());
+        result.setFormat(document.getFormat() == null ? "PDF" : document.getFormat());
         result.setFileSize(document.getFileSize());
         result.setPageCount(document.getPageCount());
         result.setCreateTime(document.getCreateTime());

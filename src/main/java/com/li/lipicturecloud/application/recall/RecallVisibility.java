@@ -63,19 +63,19 @@ public class RecallVisibility {
         List<Long> cloud=valid.values().stream().map(Asset::pictureId).filter(Objects::nonNull).toList();
         Map<Long,Picture> images=new HashMap<>();
         if(!cloud.isEmpty()) pictures.selectByIds(cloud).forEach(p -> images.put(p.getId(),p));
-        List<Long> documentIds=valid.values().stream().filter(a -> a.kind()==AssetKind.PDF)
+        List<Long> documentIds=valid.values().stream().filter(a -> a.kind()!=AssetKind.IMAGE)
                 .map(Asset::documentId).filter(Objects::nonNull).toList();
         Map<Long,Document> docs=new HashMap<>();
         if (!documentIds.isEmpty()) documents.selectByIds(documentIds).forEach(d -> docs.put(d.getId(),d));
         valid.values().removeIf(a -> a.origin()==AssetOrigin.CLOUD && switch (a.kind()) {
             case IMAGE -> !images.containsKey(a.pictureId()) || !Objects.equals(images.get(a.pictureId()).getSpaceId(),a.spaceId());
-            case PDF -> !docs.containsKey(a.documentId()) || !Objects.equals(docs.get(a.documentId()).getSpaceId(),a.spaceId());
+            case PDF, TEXT -> !docs.containsKey(a.documentId()) || !Objects.equals(docs.get(a.documentId()).getSpaceId(),a.spaceId());
         });
         return new Visible(valid,images,docs,details);
     }
 
     static Understanding candidate(RecallSearch search,Visible visible,Asset asset,AssetSegment segment) {
-        String name = asset.kind()==AssetKind.PDF ? visible.documents().get(asset.documentId()).getName() : null;
+        String name = asset.kind()!=AssetKind.IMAGE ? visible.documents().get(asset.documentId()).getName() : null;
         String evidence = search.pagesOf().getOrDefault(asset.id(),List.of()).stream()
                 .filter(p -> p.segmentId()==segment.id()).map(RecallSearch.PageRef::evidence).findFirst().orElse("");
         return RecallCandidates.of(asset,name,segment,evidence);

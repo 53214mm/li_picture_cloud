@@ -263,4 +263,28 @@ class MybatisAssetRepositoryIntegrationTest {
         long id = pdf(7);
         assertThat(assets.statusByDocumentIds(List.of(7L, 8L))).containsExactly(entry(7L, PENDING));
     }
+
+    @Test void textDocumentsAreQueuedUnderTheirOwnKind() {
+        long id = assets.createTextDocumentPending(70L, 5L, 99L, "会议纪要.docx", NOW);
+        var asset = assets.findByDocumentId(70L).orElseThrow();
+        assertThat(asset.id()).isEqualTo(id);
+        assertThat(asset.kind()).isEqualTo(AssetKind.TEXT);
+        assertThat(asset.status()).isEqualTo(AssetStatus.PENDING);
+        assertThat(asset.fileName()).isEqualTo("会议纪要.docx");
+        assertThat(assets.findDue(NOW.plusSeconds(1), 10, AssetKind.TEXT)).contains(id);
+        assertThat(assets.findDue(NOW.plusSeconds(1), 10, AssetKind.PDF)).doesNotContain(id);
+        assertThat(assets.statusByDocumentIds(List.of(70L))).containsEntry(70L, AssetStatus.PENDING);
+        assertThat(assets.readyPagesByDocumentIds(List.of(70L))).isEmpty();      // 页数统计只针对 PDF
+    }
+
+    @Test void failCodesAreListedOnlyForFailedDocuments() {
+        long failed = assets.createTextDocumentPending(71L, 5L, 99L, "a.txt", NOW);
+        assets.createTextDocumentPending(72L, 5L, 99L, "b.txt", NOW);
+        assertThat(assets.claim(failed, "t", NOW.plusSeconds(1), NOW.plusSeconds(300))).isTrue();
+        assertThat(assets.markFailed(failed, "t", "SOURCE_ERROR")).isTrue();
+        assertThat(assets.failCodesByDocumentIds(List.of(71L, 72L, 73L))).containsExactly(entry(71L, "SOURCE_ERROR"));
+        assertThat(assets.failCodesByDocumentIds(List.of())).isEmpty();
+        assertThat(assets.resetFailed(failed, NOW.plusSeconds(2))).isTrue();                // 重试即清除原因
+        assertThat(assets.failCodesByDocumentIds(List.of(71L))).isEmpty();
+    }
 }
