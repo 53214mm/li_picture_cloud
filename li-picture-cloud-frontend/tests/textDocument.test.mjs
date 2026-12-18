@@ -96,3 +96,17 @@ test('阅读链接拒绝空值、重复参数、非十进制整数以及没有�
     assert.deepEqual(hitSpans(blocks, '2', at, '2'), { block: 2, spans: [] })
   }
 })
+
+test('阅读视图只用文本插值渲染原文，块元素 id 与块号一致', async () => {
+  const view = await source('views/TextDocumentView.vue')
+  assert.equal(view.includes('v-html'), false)
+  assert.equal(view.includes('innerHTML'), false)
+  assert.equal((view.match(/:id="'b' \+ block\.no"/g) || []).length, 3)     // 标题、代码、段落三种块
+})
+
+test('文本文档有独立阅读路由，结果卡有文本分支', async () => {
+  assert.match(await source('router/index.js'), /path: '\/document\/:id\/read'/)
+  const recall = await source('views/RecallView.vue')
+  assert.match(recall, /item\.kind === 'TEXT'/)
+  assert.match(recall, /sectionLink\(item\.documentId, section\)/)
+})
