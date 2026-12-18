@@ -3,14 +3,8 @@ package com.li.lipicturecloud.application.recall;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.domain.airuntime.*;
 import com.li.lipicturecloud.domain.recall.*;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
-
-import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -19,26 +13,33 @@ import java.util.*;
 import com.li.lipicturecloud.infrastructure.document.PdfPageReader;
 
 @Slf4j
-@RequiredArgsConstructor
 public class DocumentUnderstandingService {
     public static final String TEXT_MODEL = "pdfbox";
     public static final String TEXT_PROMPT_VERSION = "pdf-text-v1";
-    // 每页生成两条向量，五页对应模型的一批十条输入。
-    private static final int VECTOR_BATCH_SIZE = 10;
     private static final int PAGE_CALL_ATTEMPTS = 3;
-    private static final int VECTOR_CALL_ATTEMPTS = 5;
     static final Duration LEASE = Duration.ofSeconds(300);
 
     private final AssetRepository assets;
     private final DocumentPages pages;
     private final UnderstandingModel model;
-    private final RecallEmbedder embedder;
-    private final RecallIndex index;
     private final RecallQuota quota;
     private final ModelUsageService usage;
     private final Clock clock;
     private final String modelName;
-    private final Sleeper sleeper;
+    private final SegmentPublisher publisher;
+
+    public DocumentUnderstandingService(AssetRepository assets, DocumentPages pages, UnderstandingModel model,
+                                        RecallEmbedder embedder, RecallIndex index, RecallQuota quota,
+                                        ModelUsageService usage, Clock clock, String modelName, Sleeper sleeper) {
+        this.assets = assets;
+        this.pages = pages;
+        this.model = model;
+        this.quota = quota;
+        this.usage = usage;
+        this.clock = clock;
+        this.modelName = modelName;
+        this.publisher = new SegmentPublisher(assets, embedder, index, clock, sleeper, "pdf");
+    }
 
     @FunctionalInterface
     public interface Sleeper {
@@ -101,10 +102,10 @@ public class DocumentUnderstandingService {
             assets.markDeletingIfClaimed(id, token);
             return;
         } catch (UnderstandingModel.RetryableException failure) {
-            retry(a, token, failure.code());
+            publisher.retry(a, token, failure.code());
             return;
         } catch (RuntimeException failure) {
-            retry(a, token, "SOURCE_ERROR");
+            publisher.retry(a, token, "SOURCE_ERROR");
             return;
         }
         if (!completed) return;
@@ -112,7 +113,8 @@ public class DocumentUnderstandingService {
             assets.markFailed(id, token, unreadable[0] > 0 ? "UNREADABLE_IMAGE" : "NO_CONTENT");
             return;
         }
-        if (!publish(a, token, drafts)) return;
+        var descriptions = drafts.stream().map(d -> PdfPageDocuments.describe(a.fileName(), d.pageNo(), d.understanding())).toList();
+        if (!publisher.publish(a, token, drafts, descriptions)) return;
         log.info("pdf_processed assetId={} pages={} rendered={} rejected={} unreadable={} ms={} heapMaxMb={}",
                 id, drafts.size() + rejected[0] + unreadable[0], rendered[0], rejected[0], unreadable[0],
                 (System.nanoTime() - started) / 1_000_000, heapMax[0] / 1_048_576);
@@ -125,7 +127,7 @@ public class DocumentUnderstandingService {
                 return callModel(asset.id(), page);
             } catch (UnderstandingModel.RetryableException failure) {
                 recordFailure(asset, failure.code());
-                if (attempt == PAGE_CALL_ATTEMPTS || !waitBeforeRetry(attempt, "RATE_LIMITED".equals(failure.code()))) {
+                if (attempt == PAGE_CALL_ATTEMPTS || !publisher.waitBeforeRetry(attempt, "RATE_LIMITED".equals(failure.code()))) {
                     throw failure;
                 }
                 if (!assets.extendLease(asset.id(), token, clock.instant().plus(LEASE))) return null;
@@ -161,104 +163,7 @@ public class DocumentUnderstandingService {
         }
     }
 
-    private boolean waitBeforeRetry(int attempt, boolean rateLimited) {
-        long seconds = rateLimited || attempt > 2 ? 10 : (attempt == 1 ? 2 : 6);
-        try {
-            sleeper.sleep(Duration.ofSeconds(seconds));
-            return true;
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
-    }
-
     private static long heapUsed() { Runtime r = Runtime.getRuntime(); return r.totalMemory() - r.freeMemory(); }
-
-    private boolean publish(Asset a, String token, List<AssetRepository.SegmentDraft> drafts) {
-        long id = a.id();
-        List<Long> staged = List.of();
-        try {
-            List<String> texts = new ArrayList<>();
-            for (var d : drafts) {
-                texts.add(PdfPageDocuments.describe(a.fileName(), d.pageNo(), d.understanding()));
-                texts.add(RecallDocuments.textForVector(d.understanding()));
-            }
-            List<float[]> vectors = new ArrayList<>(texts.size());
-            for (int offset = 0; offset < texts.size(); offset += VECTOR_BATCH_SIZE) {
-                var batch = texts.subList(offset, Math.min(offset + VECTOR_BATCH_SIZE, texts.size()));
-                if (!embedBatch(id, token, offset, batch, vectors)) return false;
-            }
-            var write = assets.replaceSegmentsIfClaimed(id, token, drafts);          // empty → return
-            if (write.isEmpty()) return false;
-            staged = write.get().segmentIds();
-            index.removeSegments(write.get().replacedSegmentIds());
-            List<IndexedSegment> rows = new ArrayList<>();
-            for (int i = 0; i < drafts.size(); i++) {
-                var u = drafts.get(i).understanding();
-                rows.add(new IndexedSegment(staged.get(i), id, AssetOrigin.CLOUD, null, a.spaceId(), a.capturedAt(),
-                        RecallTerms.of(RecallDocuments.fullText(u)), vectors.get(2 * i), vectors.get(2 * i + 1)));
-            }
-            index.upsert(rows);
-            if (assets.markReady(id, token)) return true;
-            retract(staged);
-            return false;
-        } catch (RuntimeException failure) {
-            boolean released = retry(a, token, failure instanceof org.springframework.dao.DataAccessException ? "DB_ERROR" : "INDEX_ERROR");
-            if (!staged.isEmpty()) {
-                if (released) retract(staged);
-                else {
-                    Set<Long> ready = assets.existingReadySegments(staged);
-                    retract(staged.stream().filter(idToCheck -> !ready.contains(idToCheck)).toList());
-                }
-            }
-            return false;
-        }
-    }
-
-    private boolean embedBatch(long id, String token, int offset, List<String> texts, List<float[]> vectors) {
-        for (int attempt = 1; ; attempt++) {
-            if (!assets.extendLease(id, token, clock.instant().plus(LEASE))) return false;
-            long started = System.nanoTime();
-            try {
-                var batch = embedder.embedAll(texts);
-                if (batch.size() != texts.size()) throw new IllegalStateException("incomplete embedding batch");
-                vectors.addAll(batch);
-                log.info("pdf_vector_batch assetId={} offset={} size={} attempt={} ms={} result=OK",
-                        id, offset, texts.size(), attempt, (System.nanoTime() - started) / 1_000_000);
-                return true;
-            } catch (RestClientException failure) {
-                int status = failure instanceof RestClientResponseException response ? response.getStatusCode().value() : 0;
-                boolean transientFailure = status == 0
-                        ? failure instanceof ResourceAccessException || failure.contains(IOException.class)
-                        : status == 408 || status == 429 || status >= 500;
-                log.warn("pdf_vector_batch assetId={} offset={} size={} attempt={} ms={} result={} httpStatus={}",
-                        id, offset, texts.size(), attempt, (System.nanoTime() - started) / 1_000_000,
-                        failure.getClass().getSimpleName(), status);
-                if (!transientFailure || attempt == VECTOR_CALL_ATTEMPTS) {
-                    assets.markFailed(id, token, "INDEX_ERROR");
-                    return false;
-                }
-                if (!waitBeforeRetry(attempt, status == 429)) return false;
-            } catch (RuntimeException invalidBatch) {
-                log.warn("pdf_vector_batch assetId={} offset={} size={} attempt={} result={}",
-                        id, offset, texts.size(), attempt, invalidBatch.getClass().getSimpleName());
-                assets.markFailed(id, token, "INDEX_ERROR");
-                return false;
-            }
-        }
-    }
-
-    private void retract(List<Long> segments) {
-        if (segments.isEmpty()) return;
-        try { index.removeSegments(segments); }
-        catch (RuntimeException e) { log.warn("recall_pdf_cleanup_failed count={} error={}",segments.size(),e.getClass().getSimpleName()); }
-    }
-
-    private boolean retry(Asset a,String token,String code) {
-        if (a.attempts() >= 3) return assets.markFailed(a.id(),token,code);
-        Duration delay = Duration.ofMinutes(a.attempts() == 1 ? 1 : 5);
-        return assets.markRetry(a.id(),token,code,clock.instant().plus(delay));
-    }
 
     private void recordFailure(Asset a,String code) {
         usage.recordFailure(a.ownerUserId(),ModelTask.RECALL_UNDERSTANDING,null,ModelProvider.DASHSCOPE,
