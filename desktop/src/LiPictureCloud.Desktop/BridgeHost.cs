@@ -4,6 +4,7 @@ using LiPictureCloud.Desktop.Core.Api;
 using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
+using LiPictureCloud.Desktop.Core.Ingest;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 
@@ -14,21 +15,29 @@ internal sealed class BridgeHost
     private readonly CoreWebView2 web;
     private readonly NavigationPolicy policy;
     private readonly DesktopLog log;
+    private readonly Action focusBrowser;
     private readonly BridgeDispatcher dispatcher;
     private ulong navigationId;
     private readonly AccountCoordinator? accounts;
     private readonly SessionProbe? probe;
     private readonly CancellationToken lifetime;
+    private readonly SourceControls? controls;
+    private int dirty = 1;
+    private SourceSnapshot? previous;
+    private long lastPush;
 
     internal BridgeHost(CoreWebView2 web, NavigationPolicy policy, DesktopOptions options, DesktopLog log,
-        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, CancellationToken lifetime)
+        AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders,
+        SourceControls? controls, CancellationToken lifetime, PendingSignal recall, Action focusBrowser)
     {
+        this.focusBrowser = focusBrowser;
         this.web = web;
         this.policy = policy;
         this.log = log;
         this.accounts = accounts;
         this.probe = probe;
         this.lifetime = lifetime;
+        this.controls = controls;
         dispatcher = new BridgeDispatcher(policy, log);
         dispatcher.Register("hello", _ => Task.FromResult<object?>(new
         {
@@ -37,7 +46,7 @@ internal sealed class BridgeHost
             deviceId = accounts?.Credential?.DeviceId.ToString(),
             boundUserId = accounts?.Credential?.BoundUserId.ToString(),
             deviceName = accounts?.Credential == null ? null : Environment.MachineName,
-            source = (object?)null
+            source = controls?.Status() is { SourceStatus: not null } state ? state : null
         }));
         dispatcher.Register("sessionChanged", async payload =>
         {
@@ -59,7 +68,78 @@ internal sealed class BridgeHost
             _ = ObservePairingAsync(start.Completion, navigationId);
             return new { start.UserCode, start.DeviceName };
         });
-        web.NavigationStarting += (_, e) => { if (!e.Cancel) navigationId = e.NavigationId; };
+        if (folders != null)
+        {
+            dispatcher.Register("pickFolder", async _ =>
+            {
+                ulong document = navigationId;
+                var choice = await folders.PickAsync(lifetime);
+                if (document != navigationId) folders.ClearSelection();
+                return choice == null ? new { cancelled = true } : choice;
+            });
+            dispatcher.Register("enableSource", async payload =>
+            {
+                if (payload.ValueKind != JsonValueKind.Object ||
+                    !payload.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
+                    !payload.TryGetProperty("autostart", out var auto) || auto.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new BridgeError("BAD_MESSAGE");
+                var id = await folders.EnableAsync(path.GetString()!, auto.GetBoolean(), lifetime);
+                return new { sourceId = id.ToString() };
+            });
+        }
+        if (controls != null)
+        {
+            dispatcher.Register("removeSource", async _ =>
+            {
+                await controls.RemoveSourceAsync(lifetime);
+                Push("previewsInvalidated",null);
+                MarkChanged();
+                return new { };
+            });
+            dispatcher.Register("status", _ => Task.FromResult<object?>(controls.Status()));
+            dispatcher.Register("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
+            foreach (var action in new[] { "pause", "resume" })
+                dispatcher.Register(action, async _ =>
+                {
+                    await controls.SetPausedAsync(action == "pause", lifetime);
+                    return new { };
+                });
+        }
+        void Invite()
+        {
+            if (recall.Challenge != null && !lifetime.IsCancellationRequested)
+                Push("recallChallenge",new { challenge = recall.Challenge });
+        }
+        dispatcher.Register("recallSubscribe", _ =>
+        {
+            Invite();
+            return Task.FromResult<object?>(null);
+        });
+        dispatcher.Register("recallReady", payload =>
+        {
+            if (recall.Listen(payload.GetProperty("challenge").GetString())) PushFocusRecall();
+            return Task.FromResult<object?>(null);
+        });
+        dispatcher.Register("recallUnsubscribe", payload =>
+        {
+            recall.Unlisten(payload.GetProperty("challenge").GetString());
+            return Task.FromResult<object?>(null);
+        });
+        web.NavigationCompleted += (_,e) =>
+        {
+            if (lifetime.IsCancellationRequested || navigationId != e.NavigationId) return;
+            recall.Complete(e.NavigationId,e.IsSuccess && policy.IsSiteOrigin(web.Source));
+            Invite();
+        };
+        web.NavigationStarting += (_, e) =>
+        {
+            if (e.Cancel) return;
+            recall.Start(e.NavigationId,policy.IsSiteOrigin(e.Uri));
+            navigationId = e.NavigationId;
+            previous = null;
+            MarkChanged();
+            folders?.ClearSelection();
+        };
         web.WebMessageReceived += Receive;
         web.FrameCreated += ObserveFrame;
     }
@@ -67,8 +147,35 @@ internal sealed class BridgeHost
     internal async Task RefreshAsync(string? change = null)
     {
         if (accounts == null || probe == null || lifetime.IsCancellationRequested) return;
-        try { await accounts.RefreshAsync(probe.ProbeAsync, change); }
+        var before = accounts.Credential;
+        try
+        {
+            await accounts.RefreshAsync(probe.ProbeAsync, change);
+            if (before != null && change == null && !lifetime.IsCancellationRequested &&
+                (!ReferenceEquals(before,accounts.Credential) || !accounts.PreviewAllowedFor(before.BoundUserId)))
+                Push("previewsInvalidated",null);
+        }
         catch (Exception ex) { log.Failure(DesktopEvent.AccountStateFailed, ex); }
+        finally { MarkChanged(); }
+    }
+
+    internal void MarkChanged() => Interlocked.Exchange(ref dirty, 1);
+
+    internal void PublishStatus()
+    {
+        if (controls == null || lifetime.IsCancellationRequested || Environment.TickCount64 - lastPush < 1000) return;
+        if (Interlocked.Exchange(ref dirty, 0) == 0 && previous?.QuotaPausedUntil == null) return;
+        try
+        {
+            var state = controls.Status();
+            if (state == previous || !policy.IsSiteOrigin(web.Source)) return;
+            if (previous?.SourceStatus != null && (state.SourceStatus == null || state.Ready < previous.Ready))
+                Push("previewsInvalidated",null);
+            Push("statusChanged", state);
+            previous = state;
+            lastPush = Environment.TickCount64;
+        }
+        catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
     }
 
     private async Task ObservePairingAsync(Task<long> completion, ulong document)
@@ -106,6 +213,13 @@ internal sealed class BridgeHost
                 web.PostWebMessageAsString(reply);
         }
         catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
+    }
+
+    internal void PushFocusRecall()
+    {
+        if (lifetime.IsCancellationRequested || !policy.IsSiteOrigin(web.Source)) return;
+        focusBrowser();
+        Push("focusRecall",null);
     }
 
     internal void Push(string type, object? payload)

@@ -3,6 +3,7 @@ package com.li.lipicturecloud.application.recall;
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
 import com.li.lipicturecloud.domain.recall.*;
 import com.li.lipicturecloud.infrastructure.recall.InMemoryRecallIndex;
+import com.li.lipicturecloud.infrastructure.document.TextBlock;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.li.lipicturecloud.model.entity.Picture;
 import org.junit.jupiter.api.*;
@@ -24,6 +25,59 @@ import static org.mockito.Mockito.*;
 @ActiveProfiles("test")
 @Transactional
 class RecallSearchServiceTest {
+    private final DeviceSourceLookup.Detailed details = mock(DeviceSourceLookup.Detailed.class);
+
+    private void savedDevice(long owner, String status) {
+        var write = assets.createDeviceProcessing(owner,37,"f".repeat(64),"test.png",now,640,480,u,"flash","brief-v1");
+        assets.markDeviceReady(write.assetId());
+        when(details.describe(99,Set.of(37L))).thenReturn(Map.of(37L,new DeviceSourceView(37,91,"工作站",status)));
+        service = new RecallSearchService(user -> new RecallScope(user,spaces.get()),assets,index,
+                new RecallVisibility(assets,pictures,documents,details),quota,texts -> List.of(v),picker,store,
+                mock(ModelUsageService.class),Clock.fixed(now,ZoneOffset.UTC),Runnable::run,Duration.ofSeconds(1),
+                "flash",classifier,judge,intentExecutor,Runnable::run,config);
+        store.save(new RecallSearch("saved",99,"线索",now,RecallSearch.View.ONE,List.of(write.assetId()),
+                Map.of(),Map.of(write.assetId(),write.segmentId()),0));
+        store.savePick("saved", new PickResult(PickResult.State.DONE,List.of(new PickModel.Pick(1,"理由")),null,now));
+        progress("saved",JudgeProgress.State.DONE,1,now);
+    }
+
+    @Test void deviceItemCarriesDeviceFields() {
+        savedDevice(99,"ACTIVE");
+        for (var view : List.of("one","many")) {
+            var item = service.get(99,"saved",view).items().getFirst();
+            assertThat(item.deviceId()).isEqualTo(91L);
+            assertThat(item.deviceName()).isEqualTo("工作站");
+            assertThat(item.sourceStatus()).isEqualTo("ACTIVE");
+            assertThat(item.thumbnailUrl()).isNull();
+        }
+        when(details.describe(99,Set.of(37L))).thenReturn(Map.of());
+        for (var view : List.of("one","many")) assertThat(service.get(99,"saved",view).items()).isEmpty();
+    }
+
+    @Test void unavailableSourceStillReturnsTextWithStatus() {
+        savedDevice(99,"UNAVAILABLE");
+        var item = service.get(99,"saved","one").items().getFirst();
+        assertThat(item.sourceStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(item.reason()).isEqualTo("理由");
+    }
+
+    @Test void otherUsersDeviceAssetNeverAppears() {
+        savedDevice(100,"ACTIVE");
+        for (var view : List.of("one","many")) assertThat(service.get(99,"saved",view).items()).isEmpty();
+        verifyNoInteractions(details);
+    }
+
+    @Test void cloudAndPdfItemsHaveNullDeviceFields() {
+        pdf(4);
+        when(picker.pick(anyString(),anyList())).thenThrow(new IllegalStateException());
+        var items = service.get(99,service.create(99,"紫藤折纸调度法").searchId(),"one").items();
+        assertThat(items).extracting(RecallResultItem::kind).contains("IMAGE","PDF");
+        assertThat(items).allSatisfy(item -> {
+            assertThat(item.deviceId()).isNull();
+            assertThat(item.deviceName()).isNull();
+            assertThat(item.sourceStatus()).isNull();
+        });
+    }
     @Autowired AssetRepository assets;
     final float[] v={1,0};
     final Understanding u=new Understanding("晶石报错","IDE","蓝色","错误",List.of());
@@ -422,5 +476,143 @@ class RecallSearchServiceTest {
         var result=service.get(99,service.create(99,"土豆火星驾驶舱").searchId(),"one");
         assertThat(result.items()).noneMatch(item -> "PDF".equals(item.kind()));
         assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE);
+    }
+
+    private long textDoc(long documentId, String name, List<TextBlock> blocks) {
+        var doc = new com.li.lipicturecloud.model.entity.Document();
+        doc.setId(documentId); doc.setSpaceId(5L); doc.setName(name); doc.setFormat("DOCX");
+        when(documents.selectByIds(anyCollection())).thenReturn(List.of(doc));
+        long id = assets.createTextDocumentPending(documentId, 5, 99, name, now);
+        assets.claim(id, "doc", now, now.plusSeconds(300));
+        var drafts = TextChunks.drafts(blocks);
+        var ids = assets.replaceSegmentsIfClaimed(id, "doc", drafts).orElseThrow().segmentIds();
+        for (int i = 0; i < ids.size(); i++) index.upsert(List.of(new IndexedSegment(ids.get(i), id, AssetOrigin.CLOUD, null, 5L, now,
+                RecallTerms.of(RecallDocuments.fullText(drafts.get(i).understanding())), v, v)));
+        assets.markReady(id, "doc");
+        return id;
+    }
+    static TextBlock th(int no, String text) { return new TextBlock(no, "h", 1, text); }
+    static TextBlock tp(int no, String text) { return new TextBlock(no, "p", 0, text); }
+    static final String FILLER = "无关的段落内容。".repeat(20);
+
+    @Test void textHitShowsHeadingExactBlockAndOffset() {
+        textDoc(70, "W1.docx", List.of(th(1, "现场记录"), tp(2, FILLER), tp(3, "上午检查。完成青松七号校准后读数稳定。"), tp(4, FILLER)));
+        var item = service.get(99, service.create(99, "青松七号校准").searchId(), "one").items().getFirst();
+        assertThat(item.kind()).isEqualTo("TEXT");
+        assertThat(item.format()).isEqualTo("DOCX");
+        assertThat(item.documentId()).isEqualTo(70L);
+        assertThat(item.pages()).isEmpty();
+        assertThat(item.sections()).singleElement().satisfies(s -> {
+            assertThat(s.blockNo()).isEqualTo(3);
+            assertThat(s.heading()).isEqualTo("现场记录");
+            assertThat(s.exact()).isTrue();
+            assertThat(s.offset()).isEqualTo("上午检查。完成".length());
+            assertThat(s.length()).isEqualTo(6);
+            assertThat(s.evidence()).contains("青松七号校准").doesNotContain("无关");
+        });
+    }
+
+    @Test void twoBlocksInOneSegmentAreBothListed() {
+        textDoc(73, "W.docx", List.of(th(1, "观测"), tp(2, "甲组 海盐标尺"), tp(3, "乙组 海盐标尺")));
+        var item = service.get(99, service.create(99, "海盐标尺").searchId(), "one").items().getFirst();
+        assertThat(item.sections()).extracting(RecallResultItem.SectionHit::blockNo, RecallResultItem.SectionHit::offset)
+                .containsExactly(tuple(2, 3), tuple(3, 3));
+    }
+
+    @Test void wholePhraseBeatsScatteredWordsInTheSameSegment() {
+        textDoc(74, "W.docx", List.of(tp(1, "青松 松七 七号 号校 校准"), tp(2, "现场完成青松七号校准")));
+        var item = service.get(99, service.create(99, "青松七号校准").searchId(), "one").items().getFirst();
+        assertThat(item.sections()).singleElement().satisfies(s -> {
+            assertThat(s.blockNo()).isEqualTo(2);
+            assertThat(s.evidence()).contains("青松七号校准");
+        });
+    }
+
+    @Test void withoutLiteralTextTheSectionIsOnlyRelated() {
+        textDoc(75, "W.docx", List.of(tp(1, "海边 标尺 读数")));
+        var section = service.get(99, service.create(99, "海盐标尺").searchId(), "one").items().getFirst().sections().getFirst();
+        assertThat(section.exact()).isFalse();
+        assertThat(section.offset()).isZero();
+        assertThat(section.length()).isZero();
+    }
+
+    @Test void morePositionsAreCountedBeyondTheFirstFiveSegments() {
+        var blocks = new ArrayList<TextBlock>();
+        for (int i = 0; i < 7; i++) { blocks.add(th(2 * i + 1, "第" + i + "节")); blocks.add(tp(2 * i + 2, "这里写到海盐标尺。")); }
+        textDoc(76, "W.docx", blocks);
+        var item = service.get(99, service.create(99, "海盐标尺").searchId(), "one").items().getFirst();
+        assertThat(item.sections()).hasSize(5);
+        assertThat(item.morePages()).isEqualTo(2);
+    }
+
+    @Test void twoHeadingsWithTheSamePhraseAreListedSeparately() {
+        textDoc(71, "W2.docx", List.of(th(1, "第一轮观测"), tp(2, "甲组在东侧读取海盐标尺。"), th(3, "第二轮观测"), tp(4, "乙组在西侧架设海盐标尺。")));
+        var item = service.get(99, service.create(99, "海盐标尺").searchId(), "one").items().getFirst();
+        assertThat(item.sections()).extracting(RecallResultItem.SectionHit::blockNo, RecallResultItem.SectionHit::heading)
+                .containsExactly(tuple(2, "第一轮观测"), tuple(4, "第二轮观测"));
+        assertThat(item.sections().get(0).evidence()).contains("甲组");
+        assertThat(item.sections().get(1).evidence()).contains("乙组");
+    }
+
+    @Test void documentWithoutHeadingsGetsNoInventedHeading() {
+        textDoc(72, "W3.docx", List.of(tp(1, FILLER), tp(2, FILLER), tp(3, "最后一项是雾港灯标换岗。")));
+        var section = service.get(99, service.create(99, "雾港灯标换岗").searchId(), "one").items().getFirst().sections().getFirst();
+        assertThat(section.heading()).isEmpty();
+        assertThat(section.blockNo()).isEqualTo(3);
+    }
+
+    @Test void textCandidatesAreLabelledAndFlaggedForPicker() {
+        textDoc(70, "W1.docx", List.of(th(1, "现场记录"), tp(2, FILLER + "完成青松七号校准。")));
+        service.create(99, "青松七号校准");
+        ArgumentCaptor<List<PickModel.Candidate>> supplied = ArgumentCaptor.captor();
+        verify(picker).pick(eq("青松七号校准"), supplied.capture());
+        assertThat(supplied.getValue()).filteredOn(PickModel.Candidate::textDocument).singleElement().satisfies(c -> {
+            assertThat(c.document()).isTrue();
+            assertThat(c.understanding().summary()).isEqualTo("Word 文档《W1.docx》「现场记录」");
+            assertThat(c.understanding().text().substring(0, 200)).contains("青松七号校准");   // 命中摘录放在最前
+        });
+    }
+
+    @Test void textDocumentDisappearsWhenItsRowIsGone() {
+        textDoc(70, "W1.docx", List.of(th(1, "现场记录"), tp(2, "完成青松七号校准。")));
+        var search = service.create(99, "青松七号校准");
+        when(documents.selectByIds(anyCollection())).thenReturn(List.of());
+        assertThat(service.get(99, search.searchId(), "one").items()).noneMatch(i -> "TEXT".equals(i.kind()));
+    }
+
+    @Test void failedPickerStillShowsLiterallyMatchedTextWithDocumentNote() {
+        textDoc(70, "W1.docx", List.of(th(1, "现场记录"), tp(2, "完成青松七号校准。")));
+        when(picker.pick(anyString(), anyList())).thenThrow(new IllegalStateException("down"));
+        var result = service.get(99, service.create(99, "青松七号校准").searchId(), "one");
+        assertThat(result.items()).anyMatch(i -> "TEXT".equals(i.kind()) && i.sections().getFirst().blockNo() == 2);
+        assertThat(result.note()).isEqualTo(RecallSearchService.FALLBACK_NOTE_WITH_DOCUMENTS);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 3})
+    void onlyFirstTwentyEligibleSegmentsCanContributePositions(int lastHits) {
+        var blocks = new ArrayList<TextBlock>();
+        for (int i = 0; i < 21; i++) {
+            // 同一标题使 21 个候选字面得分相同。精确位置只按各段正文核实。
+            blocks.add(th(blocks.size() + 1, "海盐标尺"));
+            int hits = i < 6 ? 1 : i == 20 ? lastHits : 0;
+            if (hits == 0) blocks.add(tp(blocks.size() + 1, "无关"));
+            for (int j = 0; j < hits; j++) blocks.add(tp(blocks.size() + 1, "海盐标尺"));
+        }
+        long id = textDoc(77, "a.docx", blocks);
+        var all = index.documentPageScores(new RecallScope(99, List.of(5L)), v, RecallTerms.of("海盐标尺"), Set.of(id));
+        assertThat(PdfPageHits.eligible(all)).hasSize(21);
+        var item = service.get(99, service.create(99, "海盐标尺").searchId(), "one").items().getFirst();
+        assertThat(item.sections()).extracting(RecallResultItem.SectionHit::blockNo).containsExactly(2, 4, 6, 8, 10);
+        assertThat(item.morePages()).isOne();
+    }
+
+    @Test void revokedAccessHidesExistingTextSearchAndFreshSearch() {
+        textDoc(78, "a.docx", List.of(tp(1, "海盐标尺")));
+        String existing = service.create(99, "海盐标尺").searchId();
+        assertThat(service.get(99, existing, "one").items()).anyMatch(i -> "TEXT".equals(i.kind()));
+        spaces.set(List.of());
+        assertThat(service.get(99, existing, "one").items()).isEmpty();
+        assertThat(service.get(99, service.create(99, "海盐标尺").searchId(), "one").items()).isEmpty();
     }
 }

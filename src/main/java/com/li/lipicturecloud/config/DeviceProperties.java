@@ -7,5 +7,5 @@ import java.time.Duration;
 @ConfigurationProperties("app.device")
 public record DeviceProperties(boolean enabled,
                                @DefaultValue("10m") Duration pairingTtl,
-                               @DefaultValue("4") int ingestConcurrency,
+                               @DefaultValue("2") int ingestConcurrency,
                                @DefaultValue("2097152") int maxBodyBytes) {}

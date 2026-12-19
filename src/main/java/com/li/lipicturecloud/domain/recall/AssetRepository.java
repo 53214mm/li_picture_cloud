@@ -54,6 +54,11 @@ public interface AssetRepository {
     /** worker 发现源图消失时，只有当前领取者可以请求删除。 */
     boolean markDeletingIfClaimed(long id, String token);
 
+    /** 新建文本文档素材（kind=TEXT，PENDING）。同一份文档重复调用会抛 DuplicateKeyException（需求038）。 */
+    long createTextDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
+    /** 文档 id → 整理失败代码，只含 FAILED 且有代码的；供文档列表批量显示失败原因（需求038 D-19）。 */
+    Map<Long, String> failCodesByDocumentIds(Collection<Long> documentIds);
+
     /** 新建 PDF 素材（PENDING）。同一份文档重复调用会抛 DuplicateKeyException。 */
     long createDocumentPending(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
     Optional<Asset> findByDocumentId(long documentId);
@@ -71,4 +76,25 @@ public interface AssetRepository {
     Optional<SegmentsWrite> replaceSegmentsIfClaimed(long assetId, String token, List<SegmentDraft> drafts);
     /** 按段 id 取段（任何页），key 为段 id；不存在的 id 不在结果里。 */
     Map<Long, AssetSegment> findSegmentsByIds(Collection<Long> segmentIds);
+
+    record DeviceWrite(long assetId, long segmentId) {}
+    Optional<Asset> findDeviceAsset(long sourceId, String contentHash);
+    DeviceWrite createDeviceProcessing(long ownerUserId, long sourceId, String contentHash, String fileName,
+                                       Instant capturedAt, int width, int height, Understanding u,
+                                       String model, String promptVersion);
+    boolean markDeviceReady(long assetId);
+    /** Only remove an unfinished device write. The caller cleans its vector first. */
+    void deleteDeviceAsset(long assetId);
+    Map<String, Long> readyDeviceAssetsByHashes(long sourceId, Collection<String> hashes);
+
+    record DeviceAssetRef(long assetId, long sourceId, List<Long> segmentIds) {}
+    Optional<DeviceAssetRef> findDeviceAssetRef(long assetId);
+    List<DeviceAssetRef> deviceAssetRefsOfSource(long sourceId, int limit);
+    /** 调用方先删除 PG 索引。仅删除设备素材及其全部段，不限状态。 */
+    int deleteDeviceAssets(Collection<Long> assetIds);
+    List<DeviceAssetRef> staleDeviceProcessing(Instant before, int limit);
+    boolean deleteStaleDeviceProcessing(long assetId, Instant before,
+                                        java.util.function.Consumer<List<Long>> removeIndex);
+    Set<Long> existingSegmentIds(Collection<Long> ids);
+    List<Long> readyDeviceSegmentIdsAfter(long afterId, int limit);
 }

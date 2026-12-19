@@ -10,7 +10,10 @@ public record RecallSearch(String id, long userId, String query, Instant created
                            List<Long> rankedAssetIds, Map<Long, List<String>> hitTerms,
                            Map<Long, Long> segmentOf, long pendingInScope,
                            Map<Long,List<PageRef>> pagesOf, Map<Long,Integer> morePagesOf) {
-    public record PageRef(long segmentId, int pageNo, String evidence) {}
+    /** pageNo：PDF 为页码；文本文档为命中块号。后四项只在文本文档时有值（需求038 D-08），PDF 和旧会话里为 null。 */
+    public record PageRef(long segmentId, int pageNo, String evidence, String heading, Integer offset, Integer length, Boolean exact) {
+        public PageRef(long segmentId, int pageNo, String evidence) { this(segmentId, pageNo, evidence, null, null, null, null); }
+    }
     public RecallSearch {
         if (initialView == null) initialView = View.ONE;
         if (pagesOf == null) pagesOf = Map.of();

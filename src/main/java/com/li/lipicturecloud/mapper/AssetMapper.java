@@ -21,4 +21,10 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             VALUES (#{id}, 'PDF', 'CLOUD', #{owner}, #{space}, #{document}, #{fileName}, #{captured}, 'PENDING', #{now})
             """)
     void insertDocument(long id, long owner, long space, long document, String fileName, Instant captured, Instant now);
+
+    @Insert("""
+            INSERT INTO asset (id, kind, origin, ownerUserId, spaceId, documentId, fileName, capturedAt, status, nextAttemptAt)
+            VALUES (#{id}, 'TEXT', 'CLOUD', #{owner}, #{space}, #{document}, #{fileName}, #{captured}, 'PENDING', #{now})
+            """)
+    void insertTextDocument(long id, long owner, long space, long document, String fileName, Instant captured, Instant now);
 }

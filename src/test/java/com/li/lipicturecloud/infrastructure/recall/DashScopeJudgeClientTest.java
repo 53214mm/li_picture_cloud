@@ -68,4 +68,14 @@ class DashScopeJudgeClientTest {
         answer(Map.of("match","2"));
         assertThatThrownBy(() -> client.judge("查",candidates)).isInstanceOf(RetryableException.class).hasMessage("PARSE_ERROR");
     }
+    @Test void textHintsOnlyAccompanyTextAndFollowPdfHints() {
+        var u = new Understanding("正文", "", "", "说明", List.of());
+        var text = new Candidate(1, u, true, true);
+        var pdf = new Candidate(2, u, true);
+        assertThat(submittedPrompt(List.of(text)))
+                .contains(DashScopeJudgeClient.TEXT_HINT).doesNotContain(DashScopeJudgeClient.DOCUMENT_HINT);
+        clearInvocations(caller);
+        assertThat(submittedPrompt(List.of(text, pdf)))
+                .containsSubsequence(DashScopeJudgeClient.DOCUMENT_HINT, DashScopeJudgeClient.TEXT_HINT);
+    }
 }

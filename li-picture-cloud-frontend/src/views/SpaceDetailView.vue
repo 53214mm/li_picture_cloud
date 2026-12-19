@@ -256,6 +256,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { getSpaceVOById } from '@/api/space'
+import { RECALL_POLL_MS, nextRecallPoll } from '@/utils/recallStatus'
 import { listPictureVOByPage, editPicture, deletePicture, getPictureTagCategory, editPictureByBatch } from '@/api/picture'
 import { uploadPicture } from '@/api/picture'
 import request from '@/api/request'
@@ -278,6 +279,14 @@ const actorId = computed(() => exactEntityId(userStore.currentUser?.id))
 let viewGeneration = 0
 let spaceReadGeneration = 0
 let pictureReadGeneration = 0
+let pictureTimer = null
+let pictureDeadline = 0
+
+function stopPicturePolling() {
+  clearTimeout(pictureTimer)
+  pictureTimer = null
+  pictureDeadline = 0
+}
 let disposed = false
 const ownsView = generation => !disposed && generation === viewGeneration
 
@@ -421,6 +430,7 @@ onMounted(() => {
 })
 
 watch([spaceId, actorId], () => {
+  stopPicturePolling()
   viewGeneration += 1
   spaceReadGeneration += 1
   pictureReadGeneration += 1
@@ -462,6 +472,7 @@ watch([spaceId, actorId], () => {
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
+  stopPicturePolling()
   disposed = true
   viewGeneration += 1
   spaceReadGeneration += 1
@@ -474,6 +485,7 @@ function refreshDocumentAccess() {
 }
 
 async function loadSpace() {
+  stopPicturePolling()
   const generation = viewGeneration
   const read = ++spaceReadGeneration
   pictureReadGeneration += 1
@@ -531,14 +543,18 @@ async function loadSpace() {
   }
 }
 
-async function loadPictures() {
+async function loadPictures(options) {
+  const silent = options?.silent === true
+  if (!silent) stopPicturePolling()
   if (!canViewPictures.value || !spaceId.value || !actorId.value) return
   const generation = viewGeneration
   const read = ++pictureReadGeneration
   const active = () => ownsView(generation) && read === pictureReadGeneration
   const page = requestedPage.value
-  picLoading.value = true
-  pictureError.value = ''
+  if (!silent) {
+    picLoading.value = true
+    pictureError.value = ''
+  }
   try {
     const res = await listPictureVOByPage({
       current: page,
@@ -555,9 +571,26 @@ async function loadPictures() {
     total.value = res.total || 0
     currentPage.value = page
   } catch (error) {
-    if (active()) pictureError.value = error.message || '图片加载失败，请重新加载。'
+    if (!active()) return
+    if (!silent) pictureError.value = error.message || '图片加载失败，请重新加载。'
+    if (silent && ([40100, 40101, 40300].includes(error.code) || [401, 403].includes(error.status))) {
+      pictures.value = []
+      selectedIds.value = []
+      total.value = 0
+      loadSpace()
+    }
   } finally {
-    if (active()) picLoading.value = false
+    if (active()) {
+      if (!silent) picLoading.value = false
+      // 短暂网络异常保留当前卡片，仍受同一轮截止时间限制。
+      const next = pictureError.value ? 0 : nextRecallPoll(pictures.value, pictureDeadline)
+      if (next > 0) {
+        pictureDeadline = next
+        pictureTimer = setTimeout(() => {
+          if (active() && Date.now() < next) loadPictures({ silent: true })
+        }, RECALL_POLL_MS)
+      } else stopPicturePolling()
+    }
   }
 }
 

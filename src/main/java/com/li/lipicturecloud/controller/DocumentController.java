@@ -1,5 +1,7 @@
 package com.li.lipicturecloud.controller;
 
+import com.li.lipicturecloud.infrastructure.document.DocumentFormat;
+import com.li.lipicturecloud.model.vo.TextDocumentContentVO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.li.lipicturecloud.application.document.DocumentService;
 import com.li.lipicturecloud.common.*;
@@ -44,17 +46,28 @@ public class DocumentController {
         return ResultUtils.success(true);
     }
 
+    @GetMapping("/{id}/content")
+    public BaseResponse<TextDocumentContentVO> content(@PathVariable long id, HttpServletRequest request, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "private, no-store");
+        return ResultUtils.success(documents.openContent(id, users.getLoginUser(request).getId()));
+    }
+
     @GetMapping("/{id}/file")
     public void file(@PathVariable long id, HttpServletRequest request, HttpServletResponse response) throws IOException {
         var opened = documents.openFile(id, users.getLoginUser(request).getId());
         try (var in = opened.content()) {
-            response.setContentType("application/pdf");
+            response.setContentType(opened.format().contentType());
             response.setContentLengthLong(opened.size());
-            String name = URLEncoder.encode(opened.name(), StandardCharsets.UTF_8).replace("+", "%20");
-            response.setHeader("Content-Disposition","inline; filename*=UTF-8''" + name);
+            response.setHeader("Content-Disposition", contentDisposition(opened.format(), opened.name()));
             response.setHeader("Cache-Control","private, no-store");
             response.setHeader("X-Content-Type-Options","nosniff");
             in.transferTo(response.getOutputStream());
         }
+    }
+
+    /** PDF 内联给 pdf.js；Word、Markdown、TXT 一律附件下载（需求038 D-11）。 */
+    static String contentDisposition(DocumentFormat format, String name) {
+        String encoded = URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20");
+        return (format == DocumentFormat.PDF ? "inline" : "attachment") + "; filename*=UTF-8''" + encoded;
     }
 }

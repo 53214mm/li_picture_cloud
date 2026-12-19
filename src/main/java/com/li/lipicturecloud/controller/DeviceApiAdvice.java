@@ -22,6 +22,13 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class DeviceApiAdvice {
     @ExceptionHandler(DeviceApiException.class)
     public ResponseEntity<BaseResponse<?>> handle(DeviceApiException error) {
+        if (error.retryAfterSeconds() != null) {
+            log.info("device_api_error code={}", error.code());
+            return ResponseEntity.status(error.status())
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .header("Retry-After", error.retryAfterSeconds().toString())
+                    .body(ResultUtils.error(error.status().value() * 100, error.code()));
+        }
         return reject(error.status(), error.code());
     }
 
@@ -33,7 +40,9 @@ public class DeviceApiAdvice {
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<BaseResponse<?>> malformed() {
+    public ResponseEntity<BaseResponse<?>> malformed(jakarta.servlet.http.HttpServletRequest request) {
+        if (request.getRequestURI().startsWith(request.getContextPath() + "/device/assets"))
+            return reject(HttpStatus.BAD_REQUEST, "BAD_UPLOAD");
         return reject(HttpStatus.BAD_REQUEST, "BAD_REQUEST");
     }
 

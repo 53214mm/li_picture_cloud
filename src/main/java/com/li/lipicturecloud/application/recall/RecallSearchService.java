@@ -78,7 +78,7 @@ public class RecallSearchService {
         });
         DocumentResults documentResults;
         try {
-            documentResults = documentResults(scope,vector,terms,hits,versions,ready);
+            documentResults = documentResults(scope,query,vector,terms,hits,versions,ready);
         } catch (RuntimeException unavailable) {
             throw unavailable(debitDay,userId,unavailable);
         }
@@ -169,7 +169,8 @@ public class RecallSearchService {
             if(asset==null || segment==null || segment.assetId()!=asset.id()) continue;
             int number=candidates.size()+1;
             candidates.add(new PickModel.Candidate(number, asset.capturedAt(),
-                    RecallVisibility.candidate(s, visible, asset, segment), asset.kind() == AssetKind.PDF));
+                    RecallVisibility.candidate(s, visible, asset, segment), asset.kind() != AssetKind.IMAGE,
+                    asset.kind() == AssetKind.TEXT));
             originalNumbers.put(number,i+1);
         }
         if(candidates.isEmpty()) return finished(DONE,List.of(),"没有找到");
@@ -223,7 +224,7 @@ public class RecallSearchService {
         boolean changed=ranked.stream().limit(20).anyMatch(a -> !visible.assets().containsKey(a));
         Map<Long,String> chosen=new LinkedHashMap<>();
         if(fallback) {
-            // 仅用最佳页的字面命中决定 PDF 是否参与兜底，页码和依据仍取自本次会话。
+            // 仅用最佳段的字面命中决定文档是否参与兜底，位置和依据仍取自本次会话。
             ranked.stream().filter(visible.assets()::containsKey)
                     .filter(idToShow -> visible.assets().get(idToShow).kind() == AssetKind.IMAGE
                             || !s.hitTerms().getOrDefault(idToShow, List.of()).isEmpty())
@@ -242,7 +243,7 @@ public class RecallSearchService {
         if (unavailableWithoutItems) {
             note = "绫页这次没来得及细看，也没找到字面上对得上的内容，可以稍后再试";
         } else if (fallback) {
-            boolean hasDocument = items.stream().anyMatch(item -> "PDF".equals(item.kind()));
+            boolean hasDocument = items.stream().anyMatch(item -> !"IMAGE".equals(item.kind()));
             note = hasDocument ? FALLBACK_NOTE_WITH_DOCUMENTS : FALLBACK_NOTE;
         }
         return new Results(items,items.size(),items.size(),true,pending,note,null,null,unavailableWithoutItems);
@@ -303,11 +304,28 @@ public class RecallSearchService {
 
     private RecallResultItem item(RecallSearch s,Set<Long> ready,RecallVisibility.Visible visible, long id, String reason) {
         var asset = visible.assets().get(id);
-        if (asset.kind()==AssetKind.PDF) {
-            var pages=s.pagesOf().getOrDefault(id,List.of()).stream().filter(p -> ready.contains(p.segmentId()))
-                    .map(p -> new RecallResultItem.PageHit(p.pageNo(),p.evidence())).toList();
-            return new RecallResultItem(id,asset.origin().name(),null,null,null,null,asset.capturedAt(),
-                    visible.documents().get(asset.documentId()).getName(),reason,"PDF",asset.documentId(),pages,s.morePagesOf().getOrDefault(id,0));
+        if (asset.kind() != AssetKind.IMAGE) {
+            var refs = s.pagesOf().getOrDefault(id, List.of()).stream().filter(p -> ready.contains(p.segmentId())).toList();
+            var document = visible.documents().get(asset.documentId());
+            int more = s.morePagesOf().getOrDefault(id, 0);
+            if (asset.kind() == AssetKind.TEXT) {
+                var sections = refs.stream().map(p -> new RecallResultItem.SectionHit(p.pageNo(), Objects.toString(p.heading(), ""),
+                        p.evidence(), Boolean.TRUE.equals(p.exact()), p.offset() == null ? 0 : p.offset(),
+                        p.length() == null ? 0 : p.length())).toList();
+                return new RecallResultItem(id, asset.origin().name(), null, null, null, null, asset.capturedAt(),
+                        document.getName(), reason, "TEXT", asset.documentId(), List.of(), more, null, null, null, document.getFormat(), sections);
+            }
+            var pages = refs.stream().map(p -> new RecallResultItem.PageHit(p.pageNo(), p.evidence())).toList();
+            return new RecallResultItem(id, asset.origin().name(), null, null, null, null, asset.capturedAt(),
+                    document.getName(), reason, "PDF", asset.documentId(), pages, more);
+        }
+        if (asset.origin() == AssetOrigin.DEVICE && asset.sourceId() != null) {
+            var source = visible.sources().get(asset.sourceId());
+            if (source != null) {
+                return new RecallResultItem(id, asset.origin().name(), null, null, asset.width(), asset.height(),
+                        asset.capturedAt(), asset.fileName(), reason, "IMAGE", null, List.of(), 0,
+                        source.deviceId(), source.deviceName(), source.status());
+            }
         }
         var picture = visible.pictures().get(asset.pictureId());
         String thumbnail = picture == null ? null : picture.getThumbnailUrl();
@@ -324,11 +342,13 @@ public class RecallSearchService {
 
     private record DocumentResults(Map<Long,List<RecallSearch.PageRef>> pages, Map<Long,Integer> more) {}
 
-    private DocumentResults documentResults(RecallScope scope, float[] vector, Set<String> terms, List<RecallHit> hits,
+    private DocumentResults documentResults(RecallScope scope, String query, float[] vector, Set<String> terms, List<RecallHit> hits,
                                             Map<Long,Long> bestSegments, Set<Long> ready) {
-        Set<Long> pdfs = assets.findByIds(bestSegments.keySet()).stream().filter(asset -> asset.kind()==AssetKind.PDF)
-                .map(Asset::id).collect(java.util.stream.Collectors.toSet());
-        Map<Long,List<RecallHit>> groups = hits.stream().filter(h -> pdfs.contains(h.assetId()) && ready.contains(h.segmentId()))
+        Map<Long,AssetKind> kinds = assets.findByIds(bestSegments.keySet()).stream()
+                .filter(asset -> asset.kind()==AssetKind.PDF || asset.kind()==AssetKind.TEXT)
+                .collect(java.util.stream.Collectors.toMap(Asset::id, Asset::kind));
+        Set<Long> documentIds = kinds.keySet();
+        Map<Long,List<RecallHit>> groups = hits.stream().filter(h -> documentIds.contains(h.assetId()) && ready.contains(h.segmentId()))
                 .collect(java.util.stream.Collectors.groupingBy(RecallHit::assetId));
         Set<Long> truncated = groups.entrySet().stream()
                 .filter(e -> e.getValue().size() == RecallIndex.SEGMENTS_PER_ASSET || hits.size() == RecallIndex.MAX_SEGMENTS)
@@ -345,18 +365,32 @@ public class RecallSearchService {
         }
         Map<Long,Integer> more = new HashMap<>();
         Map<Long,List<RecallHit>> shown = new HashMap<>();
+        Map<Long,List<RecallHit>> textCandidates = new HashMap<>();
         groups.forEach((id, group) -> {
             var eligible=PdfPageHits.eligible(group);
+            if (kinds.get(id)==AssetKind.TEXT) { textCandidates.put(id,eligible); return; }
             more.put(id,Math.max(0,eligible.size()-PdfPageHits.MAX_PAGES));
             shown.put(id,eligible.stream().limit(PdfPageHits.MAX_PAGES).toList());
         });
-        var segments = assets.findSegmentsByIds(shown.values().stream().flatMap(List::stream).map(RecallHit::segmentId).toList());
+        var wanted = java.util.stream.Stream.concat(shown.values().stream().flatMap(List::stream),
+                textCandidates.values().stream().flatMap(c -> c.stream().limit(TextHits.MAX_SCANNED_SEGMENTS)))
+                .map(RecallHit::segmentId).toList();
+        var segments = assets.findSegmentsByIds(wanted);
         Map<Long,List<RecallSearch.PageRef>> pages = new HashMap<>();
         shown.forEach((id, selected) -> pages.put(id,selected.stream().map(h -> segments.get(h.segmentId()))
                 .filter(s -> s != null && s.assetId()==id)
                 .map(s -> new RecallSearch.PageRef(s.id(),s.pageNo(),
                         PageEvidence.of(s.understanding().text(),s.understanding().summary(),terms)))
                 .sorted(Comparator.comparingInt(RecallSearch.PageRef::pageNo)).toList()));
+        textCandidates.forEach((id, eligible) -> {
+            var scanned = eligible.stream().limit(TextHits.MAX_SCANNED_SEGMENTS).map(h -> segments.get(h.segmentId()))
+                    .filter(s -> s != null && s.assetId()==id)
+                    .map(s -> new TextHits.Segment(s.id(),s.pageNo(),s.understanding())).toList();
+            var selection = TextHits.select(scanned,query,terms);
+            more.put(id,selection.more());
+            pages.put(id,selection.shown().stream().map(h -> new RecallSearch.PageRef(h.segmentId(),h.blockNo(),h.evidence(),
+                    h.heading(),h.offset(),h.length(),h.exact())).toList());
+        });
         return new DocumentResults(pages,more);
     }
 }

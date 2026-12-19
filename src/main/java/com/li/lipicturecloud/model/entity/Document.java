@@ -18,6 +18,7 @@ public class Document {
     private Long fileSize;
     private Integer pageCount;
     private String cosKey;
+    private String format;
     private Date createTime;
     private Date updateTime;
 }

@@ -111,7 +111,7 @@ public class RecallJudgeRunner {
             if (segment == null) continue;
             submitted.add(id);
             candidates.add(new JudgeModel.Candidate(submitted.size(), segment.understanding(),
-                    segment.kind() == AssetKind.PDF));
+                    segment.kind() != AssetKind.IMAGE, segment.kind() == AssetKind.TEXT));
         }
         if (submitted.isEmpty()) return new Batch(List.of(), null);
         var result = model.judge(s.query(), candidates);

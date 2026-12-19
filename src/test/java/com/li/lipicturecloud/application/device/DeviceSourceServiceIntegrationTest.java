@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.domain.device.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.li.lipicturecloud.application.recall.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,8 +24,33 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @Transactional
 class DeviceSourceServiceIntegrationTest {
+    @Test void describeJoinsDeviceNameAndSkipsRevoked() {
+        var details = (DeviceSourceLookup.Detailed) lookup;
+        long old = service.authorize(device,FOLDER,1).sourceId();
+        service.revoke(device);
+        long current = service.authorize(device,FOLDER,1).sourceId();
+        var ids = java.util.List.of(old,current,-1L);
+        for (String status : java.util.List.of("ACTIVE","PAUSED","UNAVAILABLE")) {
+            service.changeStatus(device,status);
+            assertThat(details.describe(7,ids)).containsExactly(
+                    entry(current,new DeviceSourceView(current,device.deviceId(),"test",status)));
+        }
+        assertThat(details.describe(8,ids)).isEmpty();
+        assertThat(details.describe(7,java.util.List.of())).isEmpty();
+        jdbc.update("UPDATE asset_source SET userId=8 WHERE id=?",current);
+        assertThat(details.describe(7,ids)).isEmpty();
+        assertThat(details.describe(8,ids)).isEmpty();
+        jdbc.update("UPDATE asset_source SET userId=7 WHERE id=?",current);
+        jdbc.update("UPDATE device SET status='REVOKED' WHERE id=?",device.deviceId());
+        assertThat(details.describe(7,ids)).isEmpty();
+    }
+    @MockitoBean UnderstandingModel model;
+    @MockitoBean RecallEmbedder embedder;
+    @MockitoBean RecallQuota quota;
+    @MockitoBean RecallIndex index;
     @Autowired DeviceRepository devices;
     @Autowired DeviceSourceService service;
+    @Autowired DeviceSourceLookup lookup;
     @Autowired JdbcTemplate jdbc;
     @Autowired WebApplicationContext context;
     @Autowired ObjectMapper json;
@@ -34,6 +61,56 @@ class DeviceSourceServiceIntegrationTest {
     @BeforeEach void setUp() {
         var d = devices.insert(7, "test", DeviceTokens.sha256Hex("source-fixture"));
         device = new DeviceContext(d.id(), d.userId(), d.name());
+    }
+
+    @Test void removeDeviceRevokesDeviceAndSource() {
+        long source = service.authorize(device, FOLDER, 1).sourceId();
+        assertThat(service.removeDevice(7, device.deviceId())).contains(java.util.List.of(source));
+        assertThat(devices.findById(device.deviceId()).orElseThrow().status()).isEqualTo(DeviceStatus.REVOKED);
+        assertThat(devices.activeSource(device.deviceId())).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM device WHERE id=? AND revokedAt IS NOT NULL",
+                Integer.class, device.deviceId())).isOne();
+    }
+
+    @Test void removeOtherUsersDeviceReturnsEmpty() {
+        service.authorize(device, FOLDER, 1);
+        assertThat(service.removeDevice(42, device.deviceId())).isEmpty();
+        assertThat(service.removeDevice(7, -1)).isEmpty();
+        assertThat(devices.activeSource(device.deviceId())).isPresent();
+        assertThat(devices.findById(device.deviceId()).orElseThrow().status()).isEqualTo(DeviceStatus.ACTIVE);
+    }
+
+    @Test void removeRevokedDeviceStillReturnsSources() {
+        long old = service.authorize(device, FOLDER, 1).sourceId();
+        assertThat(service.revoke(device)).contains(old);
+        assertThat(service.revoke(device)).isEmpty();
+        long current = service.authorize(device, FOLDER, 1).sourceId();
+        service.removeDevice(7, device.deviceId());
+        assertThat(service.removeDevice(7, device.deviceId())).contains(java.util.List.of(old, current));
+    }
+
+    @Test void liveLookupExcludesRevokedAndMissingAndRetainsPausedAndOffline() {
+        long old = service.authorize(device, FOLDER, 1).sourceId();
+        service.revoke(device);
+        long current = service.authorize(device, FOLDER, 1).sourceId();
+        for (String status : java.util.List.of("ACTIVE","PAUSED","UNAVAILABLE")) {
+            service.changeStatus(device, status);
+            assertThat(lookup.liveSources(java.util.List.of(old,current,-1L))).containsExactly(current);
+        }
+        assertThat(lookup.liveSources(java.util.List.of())).isEmpty();
+    }
+
+    @Test void cleanupOnlyFindsRevokedSourcesWithDeviceRows() {
+        long old = service.authorize(device,FOLDER,1).sourceId();
+        jdbc.update("""
+                INSERT INTO asset(id,kind,origin,ownerUserId,sourceId,contentHash,capturedAt,status)
+                VALUES (19,'IMAGE','DEVICE',7,?,?,CURRENT_TIMESTAMP,'READY')
+                """,old,"c".repeat(64));
+        assertThat(devices.revokedSourcesWithAssets(20)).isEmpty();
+        service.revoke(device);
+        service.authorize(device,FOLDER,1);
+        service.revoke(device);
+        assertThat(devices.revokedSourcesWithAssets(20)).containsExactly(old);
     }
 
     @Test void authorizeCreatesActiveSource() {

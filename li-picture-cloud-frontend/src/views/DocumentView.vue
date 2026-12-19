@@ -18,6 +18,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { blockLink } from '@/utils/textDocument'
 import { getDocument, documentFileUrl } from '@/api/document'
 import { useUserStore } from '@/stores/user'
 import { clampPage } from '@/utils/documentPage'
@@ -71,6 +72,7 @@ watch([() => route.params.id, () => user.currentUser?.id], async ([id]) => {
   total.value=0
   try {
     const meta=await getDocument(id)
+    if (meta.format && meta.format !== 'PDF') { if (version===generation) await router.replace(blockLink(id)); return }
     const [lib,worker]=await Promise.all([import('pdfjs-dist'),import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
     if (version!==generation) return
     lib.GlobalWorkerOptions.workerSrc=worker.default

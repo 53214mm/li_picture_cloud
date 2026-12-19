@@ -72,4 +72,12 @@ public class DefaultRecallAssets implements RecallAssets {
         if (reset) AfterCommit.run(worker::nudge);
         return reset;
     }
+
+    @Override public void textDocumentStored(long id, long spaceId, long owner, String fileName, Instant capturedAt) {
+        assets.createTextDocumentPending(id, spaceId, owner, fileName, capturedAt);
+        AfterCommit.run(worker::nudge);
+    }
+    @Override public Map<Long, String> failCodesByDocumentIds(Collection<Long> ids) {
+        return assets.failCodesByDocumentIds(ids);
+    }
 }

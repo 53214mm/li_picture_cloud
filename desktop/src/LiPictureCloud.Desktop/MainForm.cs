@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Text.Json;
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
+using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
+using LiPictureCloud.Desktop.Core.Ingest;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -20,10 +22,15 @@ internal sealed class MainForm : Form
     private readonly TrayController tray;
     private readonly Icon windowIcon;
     private readonly Icon trayIcon;
+    private readonly PendingSignal recall = new();
     private BridgeHost? bridge;
+    private PreviewHost? preview;
     private readonly System.Windows.Forms.Timer probeTimer = new() { Interval = 60_000 };
+    private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 1000 };
     private readonly CancellationTokenSource lifetime = new();
     private PlatformClient? client;
+    private SourceSession? sources;
+    private readonly Autostart autostart;
     private bool exiting;
     private bool everShown;
 
@@ -44,9 +51,9 @@ internal sealed class MainForm : Form
         Size = new Size(1200, 800);
         RestoreBoundsIfVisible();
         Controls.Add(browser);
-        var autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
+        autostart = new Autostart(new RegistryRunKey(), Application.ExecutablePath, options.Site,
             Program.IsDebugBuild);
-        tray = new TrayController(trayIcon, ShowFromTray, Exit, autostart, log);
+        tray = new TrayController(trayIcon, ShowFromTray, FocusRecall, Exit, autostart, log);
 #if DEBUG
         tray.AddPanel(async () =>
         {
@@ -62,10 +69,18 @@ internal sealed class MainForm : Form
     {
         try
         {
-            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: paths.WebView2);
-            if (IsDisposed) return;
-            await browser.EnsureCoreWebView2Async(env);
-            if (IsDisposed) return;
+            int attempt = 1;
+            await RetryPolicy.RunAsync(async () =>
+            {
+                if (IsDisposed || exiting) return;
+                var env = await CoreWebView2Environment.CreateAsync(userDataFolder: paths.WebView2);
+                if (!IsDisposed && !exiting) await browser.EnsureCoreWebView2Async(env);
+            }, WebViewStartup.IsDataFolderBusy, WebViewStartup.Delays, delay =>
+            {
+                log.WebViewRetry(++attempt);
+                return Task.Delay(delay, lifetime.Token);
+            });
+            if (IsDisposed || exiting) return;
             var web = browser.CoreWebView2;
             web.NavigationStarting += (_, e) => e.Cancel = !AllowNavigation(e.Uri);
             web.FrameNavigationStarting += (_, e) =>
@@ -83,11 +98,21 @@ internal sealed class MainForm : Form
             AccountCoordinator? accounts = null;
             SessionProbe? probe = null;
             PairingFlow? flow = null;
+            SourceHandlers? folders = null;
+            SourceControls? controls = null;
             if (knownSite)
             {
                 client = new PlatformClient(options.SiteOrigin);
                 accounts = new AccountCoordinator(paths);
                 flow = new PairingFlow(accounts, client);
+                sources = new SourceSession(paths, accounts, client, new ImagePreparer());
+                controls = new(accounts, client, () => sources.Current, sources);
+                tray.AttachSource(controls, lifetime.Token, log);
+                folders = new(paths, accounts, client, PickFolder, enabled =>
+                {
+                    if (enabled) autostart.Enable();
+                    else autostart.Disable();
+                }, sources.Restart);
                 probe = new SessionProbe(client, async () =>
                 {
                     var cookies = await web.CookieManager.GetCookiesAsync(options.SiteOrigin + "/api/user/current");
@@ -99,7 +124,44 @@ internal sealed class MainForm : Form
                     .Replace("__LP_ORIGIN__", JsonSerializer.Serialize(options.SiteOrigin)));
                 if (IsDisposed || exiting) return;
             }
-            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, lifetime.Token);
+            preview = new PreviewHost(web,options.SiteOrigin,accounts,sources,paths);
+            bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls,
+                lifetime.Token, recall, () => browser.Focus());
+            if (sources != null)
+            {
+                sources.Changed += bridge.MarkChanged;
+                var ui = SynchronizationContext.Current!;
+                var activePreview = sources.Current?.Preview;
+                sources.Changed += () =>
+                {
+                    if (sources.Current?.Preview == activePreview) return;
+                    ui.Post(_ =>
+                    {
+                        if (exiting || IsDisposed || sources.Current?.Preview == activePreview) return;
+                        if (activePreview != null) bridge.Push("previewsInvalidated",null);
+                        activePreview = sources.Current?.Preview;
+                    },null);
+                };
+                sources.DeviceRevoked += () =>
+                {
+                    if (exiting || IsDisposed) return;
+                    tray.Alert("这台电脑已在别处移除");
+                    bridge.Push("deviceRevoked", null);
+                };
+                bool warned = false;
+                bool unavailable = false;
+                statusTimer.Tick += (_, _) =>
+                {
+                    bridge.PublishStatus();
+                    bool held = sources.Current?.MassMissing == true;
+                    if (held && !warned) tray.Alert("文件夹里大量图片不见了，暂不同步删除");
+                    warned = held;
+                    bool offline = sources.Current?.Status == "UNAVAILABLE";
+                    if (offline && !unavailable) tray.Alert("来源暂不可用");
+                    unavailable = offline;
+                };
+                statusTimer.Start();
+            }
             web.NavigationCompleted += async (_, e) =>
             {
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -118,6 +180,16 @@ internal sealed class MainForm : Form
             if (Visible) MessageBox.Show(this, "无法启动内置浏览器，请检查 WebView2 运行时。", Text);
             Exit();
         }
+    }
+
+    private string? PickFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "选择要自动整理的图片文件夹", UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
     }
 
     private bool AllowNavigation(string url)
@@ -149,6 +221,14 @@ internal sealed class MainForm : Form
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
         log.Write(DesktopEvent.Activated);
+    }
+
+    internal void FocusRecall()
+    {
+        if (exiting || IsDisposed) return;
+        ShowFromTray();
+        browser.Focus();
+        if (recall.Request()) bridge?.PushFocusRecall();
     }
 
     private void Exit()
@@ -216,9 +296,13 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
+            recall.Close();
             probeTimer.Dispose();
+            statusTimer.Dispose();
             if (!lifetime.IsCancellationRequested) lifetime.Cancel();
             lifetime.Dispose();
+            preview?.Dispose();
+            sources?.Dispose();
             client?.Dispose();
             tray?.Dispose();
             trayIcon?.Dispose();

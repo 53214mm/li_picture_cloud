@@ -17,6 +17,29 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class RecallControllerTest {
+    @Test void deviceIdIsLosslessAndCloudFieldsAreExplicitNulls() throws Exception {
+        enable();
+        var builder = new org.springframework.http.converter.json.Jackson2ObjectMapperBuilder();
+        new com.li.lipicturecloud.config.JacksonConfig().longToStringCustomizer().customize(builder);
+        var api = MockMvcBuilders.standaloneSetup(controller).setMessageConverters(
+                new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(builder.build())).build();
+        var device = new RecallResultItem(1,"DEVICE",null,null,1,1,null,"a","b","IMAGE",null,List.of(),0,
+                9007199254740993L,"笔记本","PAUSED");
+        var cloud = new RecallResultItem(2,"CLOUD",3L,null,1,1,null,"a","b","IMAGE",null,List.of(),0);
+        when(service.get(7,"s","one",0)).thenReturn(new RecallSearchService.Results(
+                List.of(device,cloud),2,2,true,0,null,false,null,false));
+        api.perform(get("/recall/searches/s"))
+                .andExpect(jsonPath("$.data.items[0].deviceId").isString())
+                .andExpect(jsonPath("$.data.items[0].deviceId").value("9007199254740993"))
+                .andExpect(jsonPath("$.data.items[0].deviceName").value("笔记本"))
+                .andExpect(jsonPath("$.data.items[0].sourceStatus").value("PAUSED"))
+                .andExpect(jsonPath("$.data.items[1].deviceId").hasJsonPath())
+                .andExpect(jsonPath("$.data.items[1].deviceName").hasJsonPath())
+                .andExpect(jsonPath("$.data.items[1].sourceStatus").hasJsonPath())
+                .andExpect(jsonPath("$.data.items[1].deviceId").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].deviceName").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].sourceStatus").doesNotExist());
+    }
     final RecallProperties config=mock(RecallProperties.class);
     final UserService users=mock(UserService.class);
     final RecallSearchService service=mock(RecallSearchService.class);

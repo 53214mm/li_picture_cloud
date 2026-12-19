@@ -1,6 +1,7 @@
 package com.li.lipicturecloud.controller;
 
 import com.li.lipicturecloud.application.device.DeviceSourceService;
+import com.li.lipicturecloud.application.device.DeviceAssetDeletionService;
 import com.li.lipicturecloud.domain.device.*;
 import com.li.lipicturecloud.exception.*;
 import com.li.lipicturecloud.model.vo.UserVO;
@@ -19,7 +20,7 @@ class DeviceManageControllerTest {
     final DeviceRepository devices = mock(DeviceRepository.class);
     final DeviceSourceService sources = mock(DeviceSourceService.class);
     final org.springframework.test.web.servlet.MockMvc api = MockMvcBuilders
-            .standaloneSetup(new DeviceManageController(devices, users, sources))
+            .standaloneSetup(new DeviceManageController(devices, users, sources, mock(DeviceAssetDeletionService.class)))
             .setControllerAdvice(new DeviceApiAdvice(), new GlobalExceptionHandler()).build();
 
     @Test void listsOnlyCurrentUsersDevices() throws Exception {

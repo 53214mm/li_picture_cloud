@@ -22,3 +22,20 @@ test('卡片遮罩上的重试按钮用浅色实心底，任何图片上都看�
   assert.match(source, /\.recall-status \.btn:hover\s*\{/)
   assert.match(source, /\.recall-status \.btn:focus-visible\s*\{[^}]*outline/)
 })
+
+import { RECALL_POLL_LIMIT_MS, nextRecallPoll } from '../src/utils/recallStatus.js'
+
+test('有整理中的图片时继续刷新，最多 10 分钟', () => {
+  const now = 1_000_000
+  assert.equal(nextRecallPoll([{ recallStatus: 'READY' }], 0, now), 0)
+  assert.equal(nextRecallPoll([], 0, now), 0)
+  assert.equal(nextRecallPoll([{ recallStatus: 'PROCESSING' }], 0, now), now + RECALL_POLL_LIMIT_MS)
+  assert.equal(nextRecallPoll([{ recallStatus: 'PROCESSING' }], now + 5, now), now + 5)
+  assert.equal(nextRecallPoll([{ recallStatus: 'PROCESSING' }], now, now), -1)
+})
+
+test('结束或无效记录不启动新一轮刷新', () => {
+  assert.equal(nextRecallPoll([null, { recallStatus: 'FAILED' }], 42, 30), 0)
+  assert.equal(nextRecallPoll([{ recallStatus: 'PROCESSING' }], 42, 43), -1)
+  assert.equal(nextRecallPoll(undefined, 42, 30), 0)
+})

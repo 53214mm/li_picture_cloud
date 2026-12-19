@@ -3,6 +3,11 @@ package com.li.lipicturecloud.infrastructure.recall;
 import com.li.lipicturecloud.application.recall.UnderstandingModel;
 import com.li.lipicturecloud.domain.recall.Understanding;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -11,6 +16,14 @@ import java.util.Map;
 import java.util.function.UnaryOperator;
 
 public class DashScopeUnderstandingClient implements UnderstandingModel {
+    static final String BRIEF_PROMPT_VERSION = "brief-v1";
+    static final String BRIEF_PROMPT = """
+            这是一张电脑屏幕截图。图中文字已经另外识别，你不需要抄写文字。只输出一个 JSON 对象，不要输出任何其他内容。字段：
+            app：截图里是什么软件、网站或游戏，例如 IntelliJ IDEA、Chrome 里的 GitHub、微信、DataGrip、终端、我的世界。
+            visual：画面特征，一句话，例如深色还是浅色背景、主要颜色、有没有弹窗、红色报错、图表、游戏画面、照片等。
+            summary：用一句中文说明这张截图在做什么或展示了什么。
+            keywords：5 到 10 个便于检索的关键词，中英文都可以。""";
+
     static final String PROMPT_VERSION = "full-v2";
     static final String FULL_PROMPT = """
             这是一张用户上传的图片，可能是电脑或手机截图，也可能是照片、插画、设计稿或其他图像。只输出一个 JSON 对象，不要输出任何其他内容。字段：
@@ -36,6 +49,28 @@ public class DashScopeUnderstandingClient implements UnderstandingModel {
     @Override
     public Result understandPdfPage(byte[] jpeg) {
         return understand(jpeg, DashScopeUnderstandingClient::escapeStringLineBreaks);
+    }
+
+    @Override
+    public Result understandBrief(byte[] jpeg) {
+        byte[] prefix = "data:image/jpeg;base64,".getBytes(StandardCharsets.US_ASCII);
+        var buffer = new ByteArrayOutputStream(prefix.length + 4 * ((jpeg.length + 2) / 3));
+        buffer.writeBytes(prefix);
+        try (OutputStream base64 = Base64.getEncoder().wrap(buffer)) {
+            base64.write(jpeg);
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        String image = buffer.toString(StandardCharsets.ISO_8859_1);
+        var reply = caller.chat(model, List.of(Map.of("type", "image_url", "image_url", Map.of("url", image)),
+                Map.of("type", "text", "text", BRIEF_PROMPT)), 600, DashScopeUnderstandingClient::escapeStringLineBreaks);
+        var u = reply.content();
+        List<String> keywords = new ArrayList<>();
+        if (u.path("keywords").isArray()) u.path("keywords").forEach(k -> keywords.add(k.asText("")));
+        else keywords.addAll(Arrays.asList(u.path("keywords").asText("").split("[,，、]")));
+        return new Result(new Understanding("", u.path("app").asText(""), u.path("visual").asText(""),
+                u.path("summary").asText(""), keywords), model, BRIEF_PROMPT_VERSION,
+                reply.inputTokens(), reply.outputTokens());
     }
 
     private Result understand(byte[] jpeg, UnaryOperator<String> prepareModelJson) {

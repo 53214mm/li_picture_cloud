@@ -2,6 +2,8 @@ package com.li.lipicturecloud.config;
 
 import com.li.lipicturecloud.application.device.DeviceIngestGate;
 import org.junit.jupiter.api.Test;
+import com.li.lipicturecloud.application.recall.*;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.core.Ordered;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +19,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.url=jdbc:h2:mem:device_enabled;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"})
 @ActiveProfiles("test")
 class DeviceFeatureEnabledTest {
+    @MockitoBean UnderstandingModel model;
+    @MockitoBean RecallEmbedder embedder;
+    @MockitoBean RecallQuota quota;
+    @MockitoBean RecallIndex index;
     @Autowired WebApplicationContext context;
     @Autowired DeviceProperties properties;
     @Autowired FilterRegistrationBean<DeviceIngestGate> gate;
@@ -26,10 +32,13 @@ class DeviceFeatureEnabledTest {
         assertThat(gate.getUrlPatterns()).containsExactly("/device/assets");
     }
 
-    @Test void enablesOnlyExpectedDeviceRoutes() throws Exception {
+    @Test void usesDefaultDeviceSettingsWhenOnlyEnabled() {
         assertThat(properties.maxBodyBytes()).isEqualTo(2097152);
-        assertThat(properties.ingestConcurrency()).isEqualTo(4);
+        assertThat(properties.ingestConcurrency()).isEqualTo(2);
         assertThat(properties.pairingTtl().toSeconds()).isEqualTo(600);
+    }
+
+    @Test void enablesOnlyExpectedDeviceRoutes() throws Exception {
         var api = MockMvcBuilders.webAppContextSetup(context).build();
         api.perform(get("/device/me").accept("application/json")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.message").value("DEVICE_UNAUTHORIZED"));

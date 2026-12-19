@@ -47,6 +47,26 @@
                 </ul>
                 <small v-if="item.morePages">另有 {{ item.morePages }} 页也出现了这些词</small>
               </template>
+              <template v-else-if="item.kind === 'TEXT'">
+                <div class="result-head">
+                  <div>
+                    <small>{{ formatLabel(item.format) }}</small>
+                    <h2>{{ item.fileName }}</h2>
+                  </div>
+                  <RouterLink v-if="primaryBlockLink(item)" :to="primaryBlockLink(item)" class="btn btn-outline btn-sm"
+                              :aria-label="`查看《${item.fileName}》的${item.sections[0].exact ? '命中段落' : '相关段落'}`">查看</RouterLink>
+                </div>
+                <ul class="pdf-pages">
+                  <li v-for="section in item.sections" :key="section.blockNo">
+                    <RouterLink :to="sectionLink(item.documentId, section)" class="text-hit">
+                      <strong v-if="section.heading">{{ section.heading }}</strong>
+                      <q>{{ section.evidence }}</q>
+                      <small v-if="!section.exact">相关段落</small>
+                    </RouterLink>
+                  </li>
+                </ul>
+                <small v-if="item.morePages" class="text-more">{{ item.sections[0]?.exact ? `另已定位 ${item.morePages} 处` : `另有 ${item.morePages} 段可能相关` }}</small>
+              </template>
               <component v-else :is="item.pictureId ? RouterLink : 'div'"
                          v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
                 <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
@@ -70,6 +90,7 @@ import { RouterLink } from 'vue-router'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
 import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
+import { formatLabel, primaryBlockLink, sectionLink } from '@/utils/textDocument'
 import { pageLink, primaryPageLink } from '@/utils/documentPage'
 import { formatDate } from '@/utils/date'
 
@@ -109,4 +130,8 @@ onBeforeUnmount(dispose)
 .result img { width: 100%; max-height: 22rem; object-fit: contain; }
 .pdf-pages { padding-inline-start: 1.2rem; }
 .pdf-pages q { display: block; margin: .3rem 0 .8rem; }
+.text-more { display: block; }
+.text-hit { display: flex; flex-direction: column; gap: .2rem; padding-block: .4rem; color: var(--gray-800); }
+.text-hit:hover, .text-hit:focus-visible { text-decoration: underline; }
+.pdf-pages .text-hit q { margin: 0; line-height: 1.6; }
 </style>

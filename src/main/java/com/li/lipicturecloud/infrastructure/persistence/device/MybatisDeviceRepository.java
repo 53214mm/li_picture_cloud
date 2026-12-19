@@ -12,6 +12,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,9 +63,57 @@ public class MybatisDeviceRepository implements DeviceRepository {
                         s.getUpdateTime(), s.getRevokedAt()));
     }
 
+    @Override public Set<Long> liveSources(Collection<Long> sourceIds) {
+        if (sourceIds.isEmpty()) return Set.of();
+        return Set.copyOf(sources.selectList(new QueryWrapper<AssetSourceEntity>().select("id")
+                        .in("id", sourceIds).ne("status", SourceStatus.REVOKED.name()))
+                .stream().map(AssetSourceEntity::getId).toList());
+    }
+
+    @Override public List<SourceDevice> describeSources(long userId, Collection<Long> sourceIds) {
+        if (sourceIds.isEmpty()) return List.of();
+        var query = new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc);
+        return query.query("""
+                SELECT s.id, d.id, d.name, s.status
+                FROM asset_source s JOIN device d ON d.id = s.deviceId
+                WHERE s.id IN (:ids) AND s.userId = :owner AND d.userId = :owner
+                  AND d.status = 'ACTIVE' AND s.status IN ('ACTIVE','PAUSED','UNAVAILABLE')
+                """, Map.of("ids", sourceIds, "owner", userId),
+                (rs, i) -> new SourceDevice(rs.getLong(1), rs.getLong(2), rs.getString(3),
+                        SourceStatus.valueOf(rs.getString(4))));
+    }
+
+    @Override public List<Long> revokedSourcesWithAssets(int limit) {
+        if (limit <= 0) return List.of();
+        return jdbc.queryForList("""
+                SELECT s.id FROM asset_source s
+                WHERE s.status='REVOKED' AND EXISTS
+                    (SELECT 1 FROM asset a WHERE a.origin='DEVICE' AND a.sourceId=s.id)
+                ORDER BY s.id LIMIT ?
+                """, Long.class, limit);
+    }
+
+    @Override public boolean lockActiveSource(long sourceId) {
+        var row = sources.selectOne(new QueryWrapper<AssetSourceEntity>().select("status")
+                .eq("id", sourceId).last("FOR UPDATE"));
+        return row != null && SourceStatus.ACTIVE.name().equals(row.getStatus());
+    }
+
     @Override public Optional<Device> lockDevice(long deviceId) {
         return Optional.ofNullable(devices.selectOne(new QueryWrapper<DeviceEntity>()
                 .eq("id", deviceId).last("FOR UPDATE"))).map(this::device);
+    }
+
+    @Override public void revokeDevice(long deviceId, Instant now) {
+        devices.update(null, new UpdateWrapper<DeviceEntity>().eq("id", deviceId)
+                .ne("status", DeviceStatus.REVOKED.name())
+                .set("status", DeviceStatus.REVOKED.name()).set("revokedAt", now));
+    }
+
+    @Override public List<Long> sourceIdsOfDevice(long deviceId) {
+        return sources.selectList(new QueryWrapper<AssetSourceEntity>().select("id")
+                        .eq("deviceId", deviceId).orderByAsc("id"))
+                .stream().map(AssetSourceEntity::getId).toList();
     }
 
     @Override public AssetSource createSource(long deviceId, long owner, String folderPath, Integer fileCount) {

@@ -47,7 +47,9 @@ public sealed class DesktopLog(string directory)
         Append(name, $" status={value}");
     }
 
-    private void Append(DesktopEvent name, string detail)
+    private void Append(DesktopEvent name, string detail) => Append(name.ToString(), detail);
+
+    private void Append(string name, string detail)
     {
         lock (gate)
         {
@@ -60,5 +62,27 @@ public sealed class DesktopLog(string directory)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private readonly Dictionary<string,long> previewFailures = [];
+    internal void PreviewFailed(bool thumb, string reason)
+    {
+        if (reason is not ("account" or "source" or "root" or "missing" or "changed" or "format" or "decode")) return;
+        lock (gate)
+        {
+            long now = Environment.TickCount64;
+            if (previewFailures.TryGetValue(reason,out var last) && now-last < 60000) return;
+            previewFailures[reason] = now;
+            Append("preview_failed", $" kind={(thumb ? "thumb" : "original")} reason={reason}");
+        }
+    }
+
+    public void ConfirmationDeferralExpired(int count) =>
+        Append("confirm_deferral_expired", FormattableString.Invariant($" count={count}"));
+
+    public void WebViewRetry(int attempt)
+    {
+        if (attempt is >= 2 and <= 5)
+            Append("webview2_start_retry", $" attempt={attempt}");
     }
 }

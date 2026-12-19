@@ -27,4 +27,9 @@ public interface RecallAssets {
     Map<Long, Integer> readyPagesByDocumentIds(Collection<Long> documentIds);
     /** 只有 FAILED 能重试。 */
     boolean retryDocument(long documentId);
+
+    /** 在文本文档（docx / md / txt）入库的事务里调用（需求038）。 */
+    void textDocumentStored(long documentId, long spaceId, long ownerUserId, String fileName, Instant capturedAt);
+    /** 文档 id → 整理失败代码（只含失败的），用于列表显示原因（需求038 D-19）。 */
+    Map<Long, String> failCodesByDocumentIds(Collection<Long> documentIds);
 }

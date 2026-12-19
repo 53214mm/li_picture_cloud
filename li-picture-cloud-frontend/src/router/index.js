@@ -27,6 +27,11 @@ const routes = [
     component: () => import('@/views/GalleryView.vue')
   },
   {
+    path: '/document/:id/read',
+    name: 'document-text',
+    component: () => import('@/views/TextDocumentView.vue')
+  },
+  {
     path: '/document/:id',
     name: 'document-detail',
     component: () => import('@/views/DocumentView.vue')

@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.Map;
 
@@ -54,10 +56,23 @@ public class DeviceSourceService {
     }
 
     @Transactional
-    public void revoke(DeviceContext device) {
+    public Optional<Long> revoke(DeviceContext device) {
         lock(device);
-        devices.activeSource(device.deviceId())
-                .ifPresent(source -> devices.updateSource(source.id(), SourceStatus.REVOKED, clock.instant()));
+        return devices.activeSource(device.deviceId()).map(source -> {
+            devices.updateSource(source.id(), SourceStatus.REVOKED, clock.instant());
+            return source.id();
+        });
+    }
+
+    @Transactional
+    public Optional<List<Long>> removeDevice(long owner, long deviceId) {
+        var device = devices.lockDevice(deviceId).filter(d -> d.userId() == owner);
+        if (device.isEmpty()) return Optional.empty();
+        var now = clock.instant();
+        devices.revokeDevice(deviceId, now);
+        devices.activeSource(deviceId)
+                .ifPresent(source -> devices.updateSource(source.id(), SourceStatus.REVOKED, now));
+        return Optional.of(devices.sourceIdsOfDevice(deviceId));
     }
 
     public SourceSummary current(DeviceContext device) {
