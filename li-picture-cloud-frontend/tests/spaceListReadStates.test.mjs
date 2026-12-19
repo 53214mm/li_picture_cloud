@@ -12,7 +12,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 // browser-storage/network boundaries are replaced; this is not browser QA.
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 const sourceUrl = path => new URL(`../src/${path}`, import.meta.url).href
-const apiNames = ['listSpaceVOByPage', 'listMyTeamSpaces', 'editSpace', 'updateSpace', 'deleteSpace', 'uploadPicture', 'useUserStore']
+const apiNames = ['listSpaceVOByPage', 'listMyTeamSpaces', 'editSpace', 'updateSpace', 'deleteSpace', 'uploadPicture', 'useUserStore', 'useDesktopSession']
 const writeNames = new Set(['editSpace', 'updateSpace', 'deleteSpace', 'uploadPicture', 'fetch', 'EventSource'])
 let fixtureSequence = 0
 
@@ -66,6 +66,12 @@ async function compileComponent(path, overrides) {
     return moduleUrl(compiled)
   }
   if (path === 'views/MySpaceView.vue') {
+    const desktop = new URL('../src/router/desktopRoutes.js', import.meta.url)
+    const source = await readFile(desktop, 'utf8')
+    aliases['@/router/desktopRoutes'] = moduleUrl(source
+      .replace("from 'vue'", `from '${aliases.vue}'`)
+      .replace("from '@/integrations/desktopSession'", `from '${boundaryUrl}'`))
+    aliases['@/integrations/desktopSession'] = boundaryUrl
     aliases['@/components/space/SpaceCard.vue'] = await compile('components/space/SpaceCard.vue')
     aliases['@/components/AiAgentPanel.vue'] = await compile('components/AiAgentPanel.vue')
   }
@@ -154,15 +160,16 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-async function mount(t, path, overrides = {}, store = reactive({ currentUser: { id: '42' }, isLoggedIn: true, isAdmin: false })) {
+async function mount(t, path, overrides = {}, store = reactive({ currentUser: { id: '42' }, isLoggedIn: true, isAdmin: false }), extra = []) {
   const fixture = await compileComponent(path, {
     listSpaceVOByPage: async () => ({ records: [], total: 0 }),
     listMyTeamSpaces: async () => [],
     useUserStore: () => store,
+    useDesktopSession: () => ({}),
     ...overrides
   })
   const root = hostNode('root')
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [...extra, { path: '/:pathMatch(.*)*', component: { render: () => null } }] })
   await router.push(path.includes('MySpace') ? '/space/my' : '/space')
   const app = renderer.createApp(fixture.component)
   app.use(router)
@@ -175,6 +182,31 @@ async function mount(t, path, overrides = {}, store = reactive({ currentUser: { 
 
 const managePath = 'views/SpaceManageView.vue'
 const myPath = 'views/MySpaceView.vue'
+test('我的空间只显示已注册、解析一致且可用的入口，原入口始终保留', async t => {
+  const access = reactive({ canManageDevices: false, canUseLocal: false })
+  const extra = ['devices', 'folders'].map(key => ({
+    name: 'desktop-' + key, path: '/desktop/' + key, component: { render: () => null }
+  }))
+  const options = { useDesktopSession: () => access }
+  const { root } = await mount(t, myPath, options, undefined, extra)
+  const links = async (node, ...expected) => {
+    await flush()
+    const actions = descendants(byClass(node, 'space-actions')).filter(n => n.tag === 'a')
+    assert.deepEqual(actions.map(n => n.props.href), ['/recall', '/space/create', ...expected])
+  }
+  await links(root)
+  access.canManageDevices = true
+  await links(root, '/desktop/devices')
+  access.canUseLocal = true
+  await links(root, '/desktop/devices', '/desktop/folders')
+  const wrong = await mount(t, myPath, options, undefined, [{ ...extra[0], path: '/elsewhere' }])
+  await links(wrong.root)
+  access.canUseLocal = false
+  await links(root, '/desktop/devices')
+  access.canManageDevices = false
+  await links(root)
+})
+
 const manageEmpty = '还没有空间，可以创建一个。'
 const privateEmpty = '你还没有私有空间，可以创建一个用于个人图片管理。'
 const ownedTeamEmpty = '你还没有创建团队空间。'

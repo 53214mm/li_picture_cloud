@@ -15,7 +15,7 @@
               :aria-selected="state.view === tab.value" aria-controls="recall-results"
               @click="switchView(tab.value)">{{ tab.label }}</button>
     </div>
-    <section id="recall-results" role="tabpanel" :aria-labelledby="state.view ? 'tab-' + state.view : undefined"
+    <section id="recall-results" :key="sessionKey" role="tabpanel" :aria-labelledby="state.view ? 'tab-' + state.view : undefined"
              aria-live="polite" aria-atomic="false">
       <p v-if="state.scopeHint">{{ state.scopeHint }}</p>
       <p v-if="state.phase === 'error'" role="alert">{{ state.errorText }}</p>
@@ -67,13 +67,12 @@
                 </ul>
                 <small v-if="item.morePages" class="text-more">{{ item.sections[0]?.exact ? `另已定位 ${item.morePages} 处` : `另有 ${item.morePages} 段可能相关` }}</small>
               </template>
-              <component v-else :is="item.pictureId ? RouterLink : 'div'"
-                         v-bind="item.pictureId ? { to: '/picture/' + item.pictureId } : {}">
-                <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.fileName || '找回的图片'"
-                     :style="{ aspectRatio: item.width > 0 && item.height > 0 ? item.width + '/' + item.height : 'auto' }" />
-                <h2>{{ item.fileName || (item.pictureId ? '查看图片' : '本机截图') }}</h2>
-              </component>
-              <small>{{ item.origin === 'CLOUD' ? '云空间' : '本机截图' }} · {{ formatDate(item.capturedAt) }}</small>
+              <RecallImage v-else-if="item.kind === 'IMAGE'" :item="item" />
+              <small>
+                <template v-if="item.origin === 'DEVICE'">本机截图 · {{ item.deviceName || '来源电脑' }}</template>
+                <template v-else>{{ item.origin === 'CLOUD' ? '云空间' : '来源未知' }}</template>
+                · {{ formatDate(item.capturedAt) }}
+              </small>
               <p v-if="item.reason">绫页：{{ item.reason }}</p>
             </article>
           </div>
@@ -85,8 +84,11 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { RouterLink } from 'vue-router'
+import { useDesktopSession } from '@/integrations/desktopSession'
+import RecallImage from '@/components/recall/RecallImage.vue'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
 import { createRecallSearchController } from '@/composables/useRecallSearch'
 import { countText, groupByBatchAndDay } from '@/utils/recallGroups'
@@ -97,7 +99,12 @@ import { formatDate } from '@/utils/date'
 const query = ref('')
 const input = ref(null)
 const tabs = [{ value: 'one', label: '找一张' }, { value: 'many', label: '看同类' }]
-const { state, search, switchView, loadMore, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
+const { sessionKey } = storeToRefs(useDesktopSession())
+const { state, search, switchView, loadMore, reset, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
+watch(sessionKey, () => {
+  query.value = ''
+  reset()
+}, { flush: 'sync' })
 const part = computed(() => state.view === 'many' ? state.many : state.one)
 const countLabel = computed(() => countText({
   shown: part.value.items.length,
@@ -127,7 +134,6 @@ onBeforeUnmount(dispose)
 .result-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
 .result-head > div { min-width: 0; }
 .result-head .btn { flex: none; }
-.result img { width: 100%; max-height: 22rem; object-fit: contain; }
 .pdf-pages { padding-inline-start: 1.2rem; }
 .pdf-pages q { display: block; margin: .3rem 0 .8rem; }
 .text-more { display: block; }

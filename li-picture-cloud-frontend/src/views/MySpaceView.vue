@@ -10,6 +10,8 @@
         <div class="space-actions">
           <router-link to="/recall" class="btn btn-outline">让绫页找图</router-link>
           <router-link to="/space/create" class="btn btn-primary">+ 创建空间</router-link>
+          <router-link v-for="page in desktopPages" :key="page.name" :to="{ name: page.name }"
+                       class="btn btn-outline">{{ page.title }}</router-link>
         </div>
       </div>
 
@@ -76,6 +78,8 @@
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import { useDesktopSession } from '@/integrations/desktopSession'
+import { desktopLinks } from '@/router/desktopRoutes'
 import { listSpaceVOByPage } from '@/api/space'
 import { listMyTeamSpaces } from '@/api/spaceUser'
 import { groupMySpaces } from '@/utils/spaceAccess'
@@ -84,6 +88,8 @@ import AiAgentPanel from '@/components/AiAgentPanel.vue'
 
 const router = useRouter()
 const userStore = useUserStore()
+const session = useDesktopSession()
+const desktopPages = computed(() => desktopLinks(router, session))
 
 if (!userStore.isLoggedIn) router.replace('/login')
 

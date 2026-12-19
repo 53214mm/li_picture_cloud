@@ -3,8 +3,9 @@ import { reactive } from 'vue'
 export function createRecallSearchController({ api, timer = globalThis, intervalMs = 1500, pageSize = 12 }) {
   const blankOne = () => ({ phase: 'idle', items: [], note: '', done: false })
   const blankMany = () => ({ ...blankOne(), total: null, hasMore: false, target: pageSize })
-  const state = reactive({ phase: 'idle', query: '', view: '', searchId: '', scopeHint: '', errorText: '',
+  const blankState = () => ({ phase: 'idle', query: '', view: '', searchId: '', scopeHint: '', errorText: '',
     one: blankOne(), many: blankMany() })
+  const state = reactive(blankState())
   let generation = 0
   let scheduled = null
   let pending = false
@@ -32,12 +33,13 @@ export function createRecallSearchController({ api, timer = globalThis, interval
   }
   function showMany() {
     const many = state.many
-    // 预取的卡片只在首次显示时归段，重读已显示的前缀时沿用原段。
-    many.items = received.slice(0, many.target).map(item => {
+    // 只给首次显示的项分批，保留已有卡片和进行中的预览。前缀失效时两份列表会一起清空。
+    const added = received.slice(many.items.length, many.target).map(item => {
       const id = String(item.assetId)
       if (!batchByAsset.has(id)) batchByAsset.set(id, displayBatch)
       return { ...item, batch: batchByAsset.get(id) }
     })
+    if (added.length) many.items.push(...added)
     many.hasMore = serverMore || received.length > many.target
     many.phase = many.items.length ? 'done' : (many.done ? 'empty' : 'loading')
   }
@@ -117,16 +119,20 @@ export function createRecallSearchController({ api, timer = globalThis, interval
     state.phase = part.items.length ? 'ready' : 'searching'
     await poll()
   }
-  async function search(query) {
+  function reset() {
     dispose()
-    const current = generation
-    Object.assign(state, { phase: 'searching', query, searchId: '', view: '', scopeHint: '', errorText: '',
-      one: blankOne(), many: blankMany() })
+    Object.assign(state, blankState())
     received = []
     displayBatch = 1
     batchByAsset.clear()
     cursor = 0
     serverMore = false
+  }
+  async function search(query) {
+    reset()
+    const current = generation
+    state.phase = 'searching'
+    state.query = query
     try {
       const created = await api.create(query)
       if (current !== generation) return
@@ -146,5 +152,5 @@ export function createRecallSearchController({ api, timer = globalThis, interval
     showMany()
     if (many.items.length < many.target && serverMore) await poll()
   }
-  return { state, search, switchView, loadMore, dispose }
+  return { state, search, switchView, loadMore, reset, dispose }
 }

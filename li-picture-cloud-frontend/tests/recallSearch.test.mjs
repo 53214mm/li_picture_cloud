@@ -87,6 +87,54 @@ test('40 次轮询仍未完成会结束等待', async () => {
 })
 
 const rows = (start, length) => Array.from({ length }, (_, i) => ({ assetId: start + i }))
+test('reset 清空两种结果、缓存、游标和定时器，忽略迟到的翻页', async () => {
+  const late = Promise.withResolvers(), reads = [], timer = fakeTimer()
+  timer.clearTimeout = () => timer.queue.splice(0)
+  const api = {
+    create: async id => ({ searchId: id, view: 'one', pendingInScope: 2 }),
+    get: async (id, view, cursor) => {
+      reads.push([id, view, cursor])
+      if (cursor) return late.promise
+      return { items: rows(id === 'A' ? 1 : 2, 12), done: view === 'many', hasMore: true }
+    }
+  }
+  const c = createRecallSearchController({ api, timer })
+  const blank = createRecallSearchController({ api }).state
+  await c.search('A')
+  assert.equal(timer.queue.length, 1)
+  c.reset()
+  assert.equal(timer.queue.length, 0)
+  await c.search('A')
+  await c.switchView('many')
+  assert.equal(c.state.one.items.length, 12)
+  assert.equal(c.state.many.items.length, 12)
+  const pending = c.loadMore()
+  c.reset()
+  assert.deepEqual(c.state, blank)
+  await c.search('B')
+  await c.switchView('many')
+  late.resolve({ items: rows(13, 12), done: true })
+  await pending
+  assert.deepEqual(reads.at(-1), ['B', 'many', 0])
+  assert.deepEqual(c.state.many.items, rows(2, 12).map(item => ({ ...item, batch: 1 })))
+})
+
+test('reset 后迟到的创建响应不能启动读取', async () => {
+  const late = Promise.withResolvers(), reads = []
+  const api = {
+    create: id => id === 'A' ? late.promise : { searchId: id, view: 'one' },
+    get: id => { reads.push(id); return { done: true } }
+  }
+  const c = createRecallSearchController({ api })
+  const old = c.search('A')
+  c.reset()
+  await c.search('B')
+  late.resolve({ searchId: 'A', view: 'one' })
+  await old
+  assert.deepEqual(reads, ['B'])
+  assert.equal(c.state.searchId, 'B')
+})
+
 test('默认看同类，暂停后切换使用原会话和已取得的结果', async () => {
   const calls = []
   const timer = fakeTimer()
@@ -103,8 +151,10 @@ test('默认看同类，暂停后切换使用原会话和已取得的结果', as
   await c.search('报错')
   assert.equal(c.state.view,'many')
   assert.equal(c.state.many.items.length,5)
+  const first = c.state.many.items[0]
   assert.equal(c.state.many.total,null)
   await timer.queue.shift().fn()
+  assert.equal(c.state.many.items[0], first, '轮询补足首批时应保留原卡片')
   assert.equal(c.state.many.total,12)
   assert.equal(c.state.many.items.length,12)
   await c.switchView('one')
@@ -150,6 +200,7 @@ test('前页素材失效后重新核对已显示卡片，按原始游标继续�
     get:async(_,view,cursor)=>{
       calls.push(cursor)
       const ranked=rows(1,26)
+      ranked[1].deviceId = replaced ? 'new' : 'old'
       const eligible=ranked.slice(cursor).filter(item=>!replaced || item.assetId!==1)
       const items=eligible.slice(0,12)
       const nextCursor=items.at(-1)?.assetId ?? 26
@@ -157,8 +208,11 @@ test('前页素材失效后重新核对已显示卡片，按原始游标继续�
     }
   },timer:fakeTimer()})
   await c.search('截图')
+  const previous = c.state.many.items[1]
   replaced=true
   await c.loadMore()
+  assert.notEqual(c.state.many.items[0], previous, '前缀失效后同一素材也要读取新来源')
+  assert.equal(c.state.many.items[0].deviceId, 'new')
   assert.deepEqual(c.state.many.items.map(item => item.assetId), rows(2,24).map(item => item.assetId))
   assert.deepEqual(c.state.many.items.map(item => item.batch), [...Array(11).fill(1), ...Array(13).fill(2)])
   await c.loadMore()

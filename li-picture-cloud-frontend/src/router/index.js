@@ -4,6 +4,8 @@ import { useUserStore } from '@/stores/user'
 import { COMPANION_UI_ENABLED } from '@/config/features'
 import { siteNavigationIntent } from '@/presentation/navigationIntent'
 import { shellMeta } from '@/constants/shell'
+import { desktopRoutes } from '@/integrations/desktop'
+import { buildDesktopRoutes } from '@/router/desktopRoutes'
 
 const routes = [
   {
@@ -107,6 +109,7 @@ if (COMPANION_UI_ENABLED) {
 }
 
 for (const route of routes) route.meta = shellMeta[route.name]
+routes.push(...buildDesktopRoutes(routes, desktopRoutes))
 routes.push({
   path: '/:pathMatch(.*)*',
   name: 'unavailable',
