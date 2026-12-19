@@ -3,6 +3,7 @@ package com.li.lipicturecloud.infrastructure.persistence.keep;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.li.lipicturecloud.application.keep.KeepIndex;
+import com.li.lipicturecloud.config.SharedTestIdentifiers;
 import com.li.lipicturecloud.domain.keep.*;
 import com.li.lipicturecloud.infrastructure.persistence.recall.MybatisAssetRepository;
 import com.li.lipicturecloud.mapper.AssetMapper;
@@ -60,6 +61,7 @@ class PgKeepIndexTest extends KeepIndexContract {
         config.addMapper(KeepMapper.class);
         config.addMapper(AssetMapper.class);
         var factory = new MybatisSqlSessionFactoryBean();
+        factory.setGlobalConfig(SharedTestIdentifiers.configure(config));
         factory.setDataSource(db);
         factory.setConfiguration(config);
         var session = new SqlSessionTemplate(Objects.requireNonNull(factory.getObject()));

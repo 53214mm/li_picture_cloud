@@ -2,6 +2,7 @@ package com.li.lipicturecloud.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.li.lipicturecloud.config.SharedTestIdentifiers;
 import com.li.lipicturecloud.mapper.PictureMapper;
 import com.li.lipicturecloud.model.dto.space.analyze.SpaceCategoryAnalyzeRequest;
 import com.li.lipicturecloud.model.entity.User;
@@ -41,6 +42,7 @@ class SpaceAnalyzeCategorySqlTest {
             configuration.setMapUnderscoreToCamelCase(false);
             configuration.setEnvironment(new Environment("analytics", new JdbcTransactionFactory(), dataSource));
             configuration.addMapper(PictureMapper.class);
+            SharedTestIdentifiers.configure(configuration);
             var factory = new MybatisSqlSessionFactoryBuilder().build(configuration);
             try (var session = factory.openSession()) {
                 PictureService pictures = mock(PictureService.class);
