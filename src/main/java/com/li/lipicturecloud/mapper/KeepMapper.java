@@ -27,7 +27,7 @@ public interface KeepMapper {
     Optional<Long> lockRev(@Param("id") long id);
 
     @Insert("INSERT INTO asset_keep (" + COLUMNS + ") VALUES (#{id},#{userId},#{assetId},#{queryText},#{note},#{rev},#{keptAt})")
-    void insert(Keep keep);
+    int insert(Keep keep);
 
     @Update("""
             UPDATE asset_keep SET queryText=#{query}, note=#{note}, keptAt=#{keptAt},

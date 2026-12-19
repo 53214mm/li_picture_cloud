@@ -30,7 +30,9 @@ public class MybatisKeepRepository implements KeepRepository {
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Long> lockRev(long keepId) { return mapper.lockRev(keepId); }
 
-    @Override public void insert(Keep keep) { mapper.insert(keep); }
+    @Override public void insert(Keep keep) {
+        if (mapper.insert(keep) != 1) throw new IllegalStateException("Keep insert count mismatch");
+    }
 
     @Override
     public int update(long id, long expectedRev, String queryText, String note, Instant keptAt, long newRev) {

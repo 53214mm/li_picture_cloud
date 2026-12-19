@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261219-keep-op" author="li-picture-cloud">
+        <preConditions onFail="HALT" onError="HALT">
+            <not><or>
+                <tableExists tableName="keep_quota_day"/>
+                <tableExists tableName="keep_op"/>
+                <tableExists tableName="keep_cleanup"/>
+                <tableExists tableName="keep_repair_cursor"/>
+            </or></not>
+        </preConditions>
+        <sql><![CDATA[
+CREATE TABLE keep_quota_day (
+    userId BIGINT NOT NULL,
+    quotaDay DATE NOT NULL,
+    used INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (userId, quotaDay)
+);
+CREATE TABLE keep_op (
+    id BIGINT PRIMARY KEY,
+    userId BIGINT NOT NULL,
+    quotaDay DATE NOT NULL,
+    status VARCHAR(8) NOT NULL,
+    expiresAt TIMESTAMP(3) NOT NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_keep_op_status CHECK (status IN ('HELD','DONE'))
+);
+CREATE INDEX idx_keep_op_day ON keep_op (userId, quotaDay, status, expiresAt);
+CREATE INDEX idx_keep_op_time ON keep_op (createTime);
+CREATE TABLE keep_cleanup (
+    keepId BIGINT NOT NULL,
+    rev BIGINT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    nextAttemptAt TIMESTAMP NOT NULL,
+    PRIMARY KEY (keepId, rev)
+);
+CREATE INDEX idx_keep_cleanup_due ON keep_cleanup (nextAttemptAt);
+CREATE TABLE keep_repair_cursor (
+    name VARCHAR(16) PRIMARY KEY,
+    keepId BIGINT NOT NULL,
+    rev BIGINT NOT NULL
+);
+        ]]></sql>
+        <rollback>
+            <dropTable tableName="keep_repair_cursor"/>
+            <dropTable tableName="keep_cleanup"/>
+            <dropTable tableName="keep_op"/>
+            <dropTable tableName="keep_quota_day"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

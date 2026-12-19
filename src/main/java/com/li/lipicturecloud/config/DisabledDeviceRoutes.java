@@ -20,7 +20,7 @@ public class DisabledDeviceRoutes implements WebMvcConfigurer {
             if (!(exception instanceof NoResourceFoundException || exception instanceof NoHandlerFoundException))
                 return null;
             String path = request.getRequestURI().substring(request.getContextPath().length());
-            if (!path.matches("/devices?(/.*)?")) return null;
+            if (!path.matches("/(devices?|recall/keeps)(/.*)?")) return null;
             response.setStatus(404);
             return new ModelAndView();
         });
