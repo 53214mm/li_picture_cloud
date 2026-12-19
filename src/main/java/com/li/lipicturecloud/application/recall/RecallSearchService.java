@@ -1,6 +1,11 @@
 package com.li.lipicturecloud.application.recall;
 
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
+import com.li.lipicturecloud.application.device.DesktopContext;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import com.li.lipicturecloud.domain.airuntime.*;
 import com.li.lipicturecloud.domain.recall.*;
 import com.li.lipicturecloud.exception.*;
@@ -24,7 +29,18 @@ public class RecallSearchService {
     public record Results(List<RecallResultItem> items,int shownCount,Integer totalCount,boolean done,long pendingInScope,String note,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean hasMore,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Integer nextCursor,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean pickUnavailable) {}
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean pickUnavailable,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<KeptItem> kept) {
+        public Results(List<RecallResultItem> items, int shownCount, Integer totalCount, boolean done,
+                       long pendingInScope, String note, Boolean hasMore, Integer nextCursor, boolean pickUnavailable) {
+            this(items, shownCount, totalCount, done, pendingInScope, note, hasMore, nextCursor, pickUnavailable, null);
+        }
+
+        public Results withKept(List<KeptItem> selected) {
+            return new Results(items, shownCount, totalCount, done, pendingInScope, note, hasMore, nextCursor,
+                    pickUnavailable, selected);
+        }
+    }
     private final RecallScopeResolver scopes;
     private final AssetRepository assets;
     private final RecallIndex index;
@@ -44,8 +60,22 @@ public class RecallSearchService {
     private final Executor intentExecutor;
     private final Executor coordinator;
     private final RecallProperties config;
+    private KeepLookup keepLookup = KeepLookup.NONE;
+
+    @Autowired(required = false)
+    public void setKeepLookup(KeepLookup lookup) {
+        this.keepLookup = lookup;
+    }
 
     public Created create(long userId,String input) {
+        return create(userId, input, null);
+    }
+
+    public Created createForDesktop(DesktopContext who, String input) {
+        return create(who.userId(), input, who);
+    }
+
+    private Created create(long userId, String input, DesktopContext desktop) {
         String query=input == null ? "" : input.strip();
         ThrowUtils.throwIf(query.isEmpty() || query.codePointCount(0,query.length()) > 200, ErrorCode.PARAMS_ERROR,"请用 1～200 字描述");
         var debitDay = quota.forCurrentDay();
@@ -87,9 +117,43 @@ public class RecallSearchService {
         var search = new RecallSearch(UUID.randomUUID().toString(), userId, query, clock.instant(),
                 intent.join(), ranked, matches, versions, pending,documentResults.pages(),documentResults.more());
         store.save(search);
+        if (desktop != null) {
+            try {
+                keepLookup.remember(search.id(), desktop, vector, terms);
+            } catch (RuntimeException e) {
+                log.warn("keep_remember_failed error={}", e.getClass().getSimpleName());
+            }
+        }
         if (search.initialView() == RecallSearch.View.ONE) ensurePick(search);
         else ensureJudge(search);
         return new Created(search.id(), search.initialView().name().toLowerCase(Locale.ROOT), pending);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Results getForDesktop(DesktopContext who, String id, String view, int cursor) {
+        if (cursor != 0 || keepLookup == KeepLookup.NONE) return get(who.userId(), id, view, cursor);
+        KeepLookup.Ticket ticket;
+        try {
+            ticket = keepLookup.begin(id, who);
+        } catch (RuntimeException e) {
+            log.warn("keep_begin_failed error={}", e.getClass().getSimpleName());
+            ticket = null;
+        }
+        var ordinary = get(who.userId(), id, view, cursor);
+        if (ticket == null) return ordinary.withKept(List.of());
+        try {
+            var records = keepLookup.recall(ticket);
+            if (records.isEmpty()) return ordinary.withKept(List.of());
+            var images = new KeepAssets(assets, scopes, visibility).view(who.userId(),
+                    records.stream().map(KeepLookup.KeptRecord::assetId).toList());
+            return ordinary.withKept(records.stream()
+                    .filter(k -> Objects.equals(images.segments().get(k.assetId()), k.segmentId()))
+                    .map(k -> KeptItem.from(k, item(images.search(), Set.of(), images.visible(), k.assetId(), null)))
+                    .toList());
+        } catch (RuntimeException e) {
+            log.warn("keep_recall_failed error={}", e.getClass().getSimpleName());
+            return ordinary.withKept(List.of());
+        }
     }
 
     private CompletableFuture<RecallSearch.View> classify(long userId, String query) {

@@ -1,6 +1,10 @@
 package com.li.lipicturecloud.controller;
 
 import com.li.lipicturecloud.application.recall.RecallAssets;
+import com.li.lipicturecloud.application.device.DesktopCaller;
+import com.li.lipicturecloud.application.device.DesktopContext;
+import org.springframework.beans.factory.annotation.Autowired;
+import java.util.Optional;
 import com.li.lipicturecloud.config.RecallProperties;
 import com.li.lipicturecloud.common.*;
 import com.li.lipicturecloud.exception.*;
@@ -12,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
+@lombok.extern.slf4j.Slf4j
 @RequestMapping("/recall")
 @RequiredArgsConstructor
 public class RecallController {
@@ -19,6 +24,24 @@ public class RecallController {
     private final RecallAssets assets;
     private final UserService users;
     private final SpaceAuthorizationAccessService authorization;
+    private DesktopCaller desktopCaller;
+
+    @Autowired(required = false)
+    public void setDesktopCaller(DesktopCaller caller) {
+        this.desktopCaller = caller;
+    }
+
+    private Optional<DesktopContext> desktop(HttpServletRequest request, long userId) {
+        if (desktopCaller == null) return Optional.empty();
+        String token = request.getHeader("X-LPC-Device");
+        if (token == null) return Optional.empty();
+        try {
+            return desktopCaller.resolve(token, userId);
+        } catch (RuntimeException e) {
+            log.warn("keep_device_lookup_failed error={}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
 
     @PostMapping("/pictures/{pictureId}/retry")
     public BaseResponse<Boolean> retry(@PathVariable long pictureId,HttpServletRequest request) {
@@ -37,7 +60,11 @@ public class RecallController {
     public BaseResponse<com.li.lipicturecloud.application.recall.RecallSearchService.Created> create(
             @RequestBody SearchRequest input,HttpServletRequest request) {
         requireEnabled();
-        return ResultUtils.success(searches.getObject().create(users.getLoginUser(request).getId(),input.query()));
+        long userId = users.getLoginUser(request).getId();
+        var service = searches.getObject();
+        var who = desktop(request, userId);
+        return ResultUtils.success(who.isPresent() ? service.createForDesktop(who.get(), input.query())
+                : service.create(userId, input.query()));
     }
 
     @GetMapping("/searches/{id}")
@@ -45,7 +72,11 @@ public class RecallController {
             @PathVariable String id,@RequestParam(defaultValue="one") String view,
             @RequestParam(defaultValue="0") int cursor,HttpServletRequest request) {
         requireEnabled();
-        return ResultUtils.success(searches.getObject().get(users.getLoginUser(request).getId(),id,view,cursor));
+        long userId = users.getLoginUser(request).getId();
+        var service = searches.getObject();
+        var who = desktop(request, userId);
+        return ResultUtils.success(who.isPresent() ? service.getForDesktop(who.get(), id, view, cursor)
+                : service.get(userId, id, view, cursor));
     }
 
     private final com.li.lipicturecloud.application.document.DocumentService documents;

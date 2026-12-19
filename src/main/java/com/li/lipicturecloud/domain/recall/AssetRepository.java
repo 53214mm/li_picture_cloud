@@ -100,4 +100,7 @@ public interface AssetRepository {
 
     /** 在调用方事务中锁住当前就绪的图片。 */
     boolean lockReadyImage(long assetId);
+
+    /** 本批素材的第 1 段编号，缺少第 1 段的素材不返回。可见性与就绪状态由调用方另行核对。 */
+    Map<Long, Long> firstSegmentIds(Collection<Long> assetIds);
 }

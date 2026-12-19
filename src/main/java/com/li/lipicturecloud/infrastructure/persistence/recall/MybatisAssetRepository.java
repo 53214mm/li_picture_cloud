@@ -466,4 +466,12 @@ public class MybatisAssetRepository implements AssetRepository {
     public boolean lockReadyImage(long assetId) {
         return assets.lockReadyImage(assetId) != null;
     }
+
+    @Override
+    public Map<Long, Long> firstSegmentIds(Collection<Long> assetIds) {
+        if (assetIds.isEmpty()) return Map.of();
+        return segments.selectList(new QueryWrapper<AssetSegmentEntity>().select("assetId", "id")
+                        .eq("pageNo", 1).in("assetId", assetIds))
+                .stream().collect(Collectors.toMap(AssetSegmentEntity::getAssetId, AssetSegmentEntity::getId));
+    }
 }

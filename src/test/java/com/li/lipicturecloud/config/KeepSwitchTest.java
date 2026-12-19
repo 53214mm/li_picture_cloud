@@ -47,6 +47,7 @@ class KeepSwitchTest {
                         ()->new RecallConfiguration.Enabled.RecallIndexStore(mock(com.zaxxer.hikari.HikariDataSource.class)))
                 .run(c -> {
                     assertThat(c).hasSingleBean(KeepController.class).hasSingleBean(KeepService.class);
+                    assertThat(c).hasSingleBean(KeepLookup.class);
                     assertThat(c.getBean("keepPrivacyFilter")).isNotNull();
                 });
     }
@@ -63,6 +64,7 @@ class KeepSwitchTest {
                 .withPropertyValues("app.device.enabled=false","app.recall.enabled="+recall)
                 .run(c -> {
                     assertThat(c).doesNotHaveBean(KeepController.class);
+                    assertThat(c).doesNotHaveBean(KeepLookup.class);
                     var api=MockMvcBuilders.webAppContextSetup(c).build();
                     String path="/recall/keeps/7";
                     for (var r:java.util.List.of(put(path),patch(path),delete(path)))

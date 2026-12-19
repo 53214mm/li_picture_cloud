@@ -13,7 +13,7 @@ public class KeepAssets {
     private final RecallScopeResolver scopes;
     private final RecallVisibility visibility;
 
-    record View(Map<Long, Long> segments, RecallVisibility.Visible visible) { }
+    record View(Map<Long, Long> segments, RecallVisibility.Visible visible, RecallSearch search) { }
 
     public Map<Long, Long> readySegments(long userId, Collection<Long> assetIds) {
         return view(userId, assetIds).segments();
@@ -21,20 +21,21 @@ public class KeepAssets {
 
     /** 由调用方提供一致的读取事务，展示与校验共用一次可见性判定。 */
     View view(long userId, Collection<Long> assetIds) {
-        Map<Long, Long> segments = new LinkedHashMap<>();
-        for (var asset : assets.findByIds(assetIds)) {
-            if (asset.kind() != AssetKind.IMAGE) continue;
-            assets.findSegment(asset.id(), 1).ifPresent(segment -> segments.put(asset.id(), segment.id()));
-        }
-        if (segments.isEmpty()) {
-            return new View(Map.of(), new RecallVisibility.Visible(Map.of(), Map.of(), Map.of(), Map.of()));
-        }
-        var ids = List.copyOf(segments.keySet());
+        var imageIds = assets.findByIds(assetIds).stream()
+                .filter(a -> a.kind() == AssetKind.IMAGE).map(a -> a.id()).distinct().toList();
+        Map<Long, Long> segments = imageIds.isEmpty() ? Map.of() : assets.firstSegmentIds(imageIds);
+        var ids = imageIds.stream().filter(segments::containsKey).toList();
         var search = new RecallSearch("", userId, "", Instant.EPOCH, RecallSearch.View.ONE,
-                ids, Map.of(), segments, 0);
+                ids, Map.of(), Map.copyOf(segments), 0);
+        if (ids.isEmpty()) {
+            return new View(Map.of(), new RecallVisibility.Visible(Map.of(), Map.of(), Map.of(), Map.of()), search);
+        }
         var visible = visibility.load(search, scopes.resolve(userId), ids);
-        segments.keySet().removeIf(id -> !visible.assets().containsKey(id)
-                || visible.assets().get(id).kind() != AssetKind.IMAGE);
-        return new View(Map.copyOf(segments), visible);
+        Map<Long, Long> ready = new LinkedHashMap<>();
+        for (long id : ids) {
+            var asset = visible.assets().get(id);
+            if (asset != null && asset.kind() == AssetKind.IMAGE) ready.put(id, segments.get(id));
+        }
+        return new View(Map.copyOf(ready), visible, search);
     }
 }

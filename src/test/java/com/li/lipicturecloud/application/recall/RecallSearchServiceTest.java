@@ -1,6 +1,7 @@
 package com.li.lipicturecloud.application.recall;
 
 import com.li.lipicturecloud.application.airuntime.ModelUsageService;
+import com.li.lipicturecloud.application.device.DesktopContext;
 import com.li.lipicturecloud.domain.recall.*;
 import com.li.lipicturecloud.infrastructure.recall.InMemoryRecallIndex;
 import com.li.lipicturecloud.infrastructure.document.TextBlock;
@@ -614,5 +615,131 @@ class RecallSearchServiceTest {
         spaces.set(List.of());
         assertThat(service.get(99, existing, "one").items()).isEmpty();
         assertThat(service.get(99, service.create(99, "海盐标尺").searchId(), "one").items()).isEmpty();
+    }
+
+    private final DesktopContext desktop = new DesktopContext(99, 17);
+
+    private KeepLookup privateMatch(long segment) {
+        KeepLookup lookup = mock(KeepLookup.class);
+        KeepLookup.Ticket ticket = mock(KeepLookup.Ticket.class);
+        when(lookup.begin(anyString(), eq(desktop))).thenReturn(ticket);
+        when(lookup.recall(ticket)).thenReturn(List.of(new KeepLookup.KeptRecord(
+                77, 33, own, segment, "private-query", now, "private-note")));
+        service.setKeepLookup(lookup);
+        return lookup;
+    }
+
+    private KeepLookup privateMatch() {
+        return privateMatch(assets.findSegment(own, 1).orElseThrow().id());
+    }
+
+    @Test void keptInBothViewsFirstPageOnly() {
+        var lookup = privateMatch();
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        progress(id, JudgeProgress.State.DONE, 1, now);
+        for (var view : List.of("one", "many")) {
+            var plain = service.get(99, id, view, 0);
+            var result = service.getForDesktop(desktop, id, view, 0);
+            assertThat(result.withKept(null)).isEqualTo(plain);
+            assertThat(result.kept()).singleElement().satisfies(k -> {
+                assertThat(k.assetId()).isEqualTo(own);
+                assertThat(k.queryText()).isEqualTo("private-query");
+                assertThat(k.keptAt()).isEqualTo(now);
+                assertThat(k.note()).isEqualTo("private-note");
+                assertThat(k.thumbnailUrl()).isEqualTo("thumb21");
+                assertThat(k.toString()).doesNotContain("private-");
+            });
+            assertThat(service.getForDesktop(desktop, id, view, 1).kept()).isNull();
+        }
+        verify(lookup, times(2)).begin(id, desktop);
+        verify(lookup, times(2)).recall(any());
+    }
+
+    @Test void keptWhilePicking() {
+        service = service(task -> {}, Duration.ofSeconds(5));
+        privateMatch();
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        var result = service.getForDesktop(desktop, id, "one", 0);
+        assertThat(result.done()).isFalse();
+        assertThat(result.items()).isEmpty();
+        assertThat(result.kept()).hasSize(1);
+    }
+
+    @Test void keptWhenItemsEmpty() {
+        privateMatch();
+        store.save(new RecallSearch("empty",99,"query",now,RecallSearch.View.ONE,List.of(),Map.of(),Map.of(),0));
+        var plain = service.get(99, "empty", "one");
+        var result = service.getForDesktop(desktop, "empty", "one", 0);
+        assertThat(result.withKept(null)).isEqualTo(plain);
+        assertThat(result.items()).isEmpty();
+        assertThat(result.kept()).extracting(KeptItem::assetId).containsExactly(own);
+    }
+
+    @Test void webNeverTouchesKeepLookup() {
+        var lookup = privateMatch();
+        String web = service.create(99, "蓝色").searchId();
+        assertThat(service.get(99, web, "one").kept()).isNull();
+        verifyNoInteractions(lookup);
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        clearInvocations(lookup);
+        assertThat(service.get(99, id, "many").kept()).isNull();
+        assertThat(service.get(99, id, "one").kept()).isNull();
+        verifyNoInteractions(lookup);
+    }
+
+    @Test void sameImageStaysInItems() {
+        privateMatch();
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        var result = service.getForDesktop(desktop, id, "one", 0);
+        assertThat(result.items()).extracting(RecallResultItem::assetId).containsExactly(own);
+        assertThat(result.kept()).extracting(KeptItem::assetId).containsExactly(own);
+    }
+
+    @Test void staleSegmentIsNotUsedForDisplay() {
+        privateMatch(-1);
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        var result = service.getForDesktop(desktop, id, "one", 0);
+        assertThat(result.items()).hasSize(1);
+        assertThat(result.kept()).isEmpty();
+    }
+
+    @Test void embedderCalledOnce() {
+        RecallEmbedder embedding = mock(RecallEmbedder.class);
+        when(embedding.embedAll(any())).thenReturn(List.of(v));
+        service = new RecallSearchService(user -> new RecallScope(user, spaces.get()), assets, index,
+                new RecallVisibility(assets, pictures, documents), quota, embedding, picker, store,
+                mock(ModelUsageService.class), Clock.fixed(now, ZoneOffset.UTC), Runnable::run, Duration.ofSeconds(1),
+                "flash", classifier, judge, intentExecutor, Runnable::run, config);
+        var lookup = privateMatch();
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        service.getForDesktop(desktop, id, "one", 0);
+        service.getForDesktop(desktop, id, "many", 0);
+        verify(lookup).remember(id, desktop, v, RecallTerms.of("蓝色"));
+        verify(embedding).embedAll(List.of("蓝色"));
+        verifyNoMoreInteractions(embedding);
+        verify(quota).tryAcquire(RecallQuota.Kind.SEARCH, 99);
+    }
+
+    @Test void noModelSeesKeepText() {
+        privateMatch();
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        service.getForDesktop(desktop, id, "one", 0);
+        service.getForDesktop(desktop, id, "many", 0);
+        verify(classifier).classify("蓝色");
+        verify(picker).pick(eq("蓝色"), argThat(c -> !c.toString().contains("private-")));
+        verify(judge).run(argThat(s -> s.query().equals("蓝色") && !s.toString().contains("private-")));
+        verifyNoMoreInteractions(classifier, picker, judge);
+    }
+
+    @Test void lookupExceptionsDoNotMaskOrdinaryResultsOrOwnership() {
+        var lookup = privateMatch();
+        doThrow(new IllegalStateException("private-note")).when(lookup).remember(any(), any(), any(), any());
+        String id = service.createForDesktop(desktop, "蓝色").searchId();
+        var plain = service.get(99, id, "one");
+        when(lookup.begin(id, desktop)).thenThrow(new IllegalStateException("private-query"));
+        assertThat(service.getForDesktop(desktop, id, "one", 0)).isEqualTo(plain.withKept(List.of()));
+        assertThatThrownBy(() -> service.getForDesktop(new DesktopContext(101, 8), id, "one", 0))
+                .hasMessage("不存在");
+        verify(lookup, never()).recall(any());
     }
 }

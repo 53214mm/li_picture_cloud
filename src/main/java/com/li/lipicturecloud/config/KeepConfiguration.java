@@ -9,7 +9,7 @@ import com.li.lipicturecloud.domain.keep.KeepRepository;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
 import com.li.lipicturecloud.mapper.KeepOpMapper;
 import jakarta.servlet.Filter;
-import jakarta.servlet.http.*;
+import com.li.lipicturecloud.controller.KeepPrivacyFilter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -50,6 +50,10 @@ public class KeepConfiguration {
     static class Desktop {
         @Bean DesktopCaller desktopCaller(DeviceRepository devices) { return new DesktopCaller(devices); }
         @Bean KeepHits keepHits(StringRedisTemplate redis,ObjectMapper json) { return new RedisKeepHits(redis,json); }
+        @Bean KeepLookup keepLookup(KeepRepository rows, KeepAssets visible, DesktopCaller caller, KeepHits hits,
+                                    KeepIndex index, PlatformTransactionManager manager, Clock clock, KeepProperties config) {
+            return new KeepLookupService(rows, visible, caller, hits, index, manager, clock, config);
+        }
         @Bean KeepOps keepOps(KeepOpMapper mapper,PlatformTransactionManager manager,Clock clock,KeepProperties config) {
             return new MybatisKeepOps(mapper,manager,clock,config.keepDailyLimit());
         }
@@ -60,12 +64,7 @@ public class KeepConfiguration {
         }
 
         @Bean FilterRegistrationBean<Filter> keepPrivacyFilter() {
-            Filter filter=(request,response,chain) -> {
-                if (((HttpServletRequest)request).getHeader("X-LPC-Device")!=null)
-                    ((HttpServletResponse)response).setHeader("Cache-Control","no-store");
-                chain.doFilter(request,response);
-            };
-            var bean=new FilterRegistrationBean<>(filter);
+            var bean=new FilterRegistrationBean<Filter>(new KeepPrivacyFilter());
             bean.addUrlPatterns("/recall/keeps/*","/recall/searches/*");
             return bean;
         }

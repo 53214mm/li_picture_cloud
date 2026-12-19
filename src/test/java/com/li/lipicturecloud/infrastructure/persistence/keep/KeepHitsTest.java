@@ -46,4 +46,36 @@ class KeepHitsTest {
         assertThat(cache.save(data(),a)).isTrue();
         assertThat(cache.save(data(),b)).isFalse();
     }
+
+    @Test void incompleteProgressRoundTripsWithoutPrivateText() {
+        var before = cache.begin(id,9).orElseThrow();
+        var checked = new com.li.lipicturecloud.application.keep.KeepIndex.Hit(120, 8, .7543219876543);
+        var initial = data();
+        var retry = java.time.Instant.parse("2026-12-19T13:00:05Z");
+        var partial = new Hits(id,9,initial.vector(),initial.terms(),initial.matches(),checked,false,retry,5,true,1);
+        assertThat(cache.save(partial,before)).isTrue();
+        var resumed = cache.begin(id,9).orElseThrow();
+        assertThat(resumed.hits()).usingRecursiveComparison().isEqualTo(partial);
+        assertThat(resumed.hits().needsRefresh()).isTrue();
+        assertThat(resumed.hits().fallbackCount()).isOne();
+        var redis = new StringRedisTemplate(factory);
+        String payload = (String) redis.opsForHash().get("recall:keep:hits:{" + id + "}", "data");
+        assertThat(payload).doesNotContain("queryText","note","keptAt");
+        assertThat(cache.save(initial,before)).isFalse();
+        assertThat(cache.begin(id,9).orElseThrow().hits().after()).isEqualTo(checked);
+    }
+
+    @Test void legacyPayloadHasNoProvisionalMatches() throws Exception {
+        var redis = new StringRedisTemplate(factory);
+        var key = "recall:keep:hits:{" + id + "}";
+        var json = new ObjectMapper().findAndRegisterModules();
+        var old = json.valueToTree(data());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) old).remove(List.of("needsRefresh", "fallbackCount"));
+        assertThat(cache.save(data(),cache.begin(id,9).orElseThrow())).isTrue();
+        redis.opsForHash().put(key, "data", json.writeValueAsString(old));
+        var read = cache.begin(id,9).orElseThrow().hits();
+        assertThat(read.matches()).containsExactlyElementsOf(data().matches());
+        assertThat(read.fallbackCount()).isZero();
+        assertThat(read.needsRefresh()).isFalse();
+    }
 }

@@ -24,7 +24,7 @@ class KeepAssetsTest {
                 device ? null : space, device ? null : 3L, device ? 5L : null, null, null, Instant.EPOCH,
                 2, 2, AssetStatus.READY, null, 0, Instant.EPOCH, null, null, null);
         when(assets.findByIds(anyCollection())).thenReturn(List.of(a));
-        when(assets.findSegment(1,1)).thenReturn(Optional.of(new AssetSegment(11,1,1,null,"m","v")));
+        when(assets.firstSegmentIds(anyCollection())).thenReturn(Map.of(1L,11L));
         when(assets.existingReadySegments(anyCollection())).thenReturn(Set.of(11L));
         var p = new Picture();
         p.setId(3L);
@@ -59,7 +59,7 @@ class KeepAssetsTest {
 
     @Test void missingFirstSegmentCannotBecomeVisible() {
         seed(AssetKind.IMAGE, false, 4);
-        when(assets.findSegment(1,1)).thenReturn(Optional.empty());
+        when(assets.firstSegmentIds(anyCollection())).thenReturn(Map.of());
         assertThat(keeps.readySegments(9, List.of(1L))).isEmpty();
     }
 
@@ -72,7 +72,8 @@ class KeepAssetsTest {
         var view = keeps.view(9, List.of(2L,1L));
         assertThat(view.segments()).containsExactly(entry(1L,11L));
         assertThat(view.visible().assets()).containsOnlyKeys(1L);
-        verify(assets).findSegment(2,1);
+        verify(assets).firstSegmentIds(List.of(2L,1L));
+        verify(assets, never()).findSegment(anyLong(),anyInt());
     }
 
     @Test void returnsCurrentSegment() {
@@ -82,5 +83,13 @@ class KeepAssetsTest {
         assertThat(view.visible().pictures()).containsOnlyKeys(3L);
         when(assets.existingReadySegments(anyCollection())).thenReturn(Set.of());
         assertThat(keeps.readySegments(9, List.of(1L))).isEmpty();
+    }
+
+    @Test void emptyBatchDoesNotCallSegmentMapper() {
+        var mapper = mock(com.li.lipicturecloud.mapper.AssetSegmentMapper.class);
+        var repo = new com.li.lipicturecloud.infrastructure.persistence.recall.MybatisAssetRepository(
+                null, mapper, null, null);
+        assertThat(repo.firstSegmentIds(List.of())).isEmpty();
+        verifyNoInteractions(mapper);
     }
 }

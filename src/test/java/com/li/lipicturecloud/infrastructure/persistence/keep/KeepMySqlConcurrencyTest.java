@@ -340,4 +340,139 @@ class KeepMySqlConcurrencyTest {
         else checkCurrent();
         assertThat(indexed()).isEqualTo(used());
     }
+
+    @Test void replaceBetweenReads() throws Exception { changeDuringLookup("replace"); }
+    @Test void editBetweenReads() throws Exception { changeDuringLookup("edit"); }
+    @Test void revokeBetweenReads() throws Exception { changeDuringLookup("revoke"); }
+
+    void changeDuringLookup(String action) throws Exception {
+        seed("cloud");
+        db.update("UPDATE asset SET fileName='before' WHERE id=?", asset);
+        long rev = Long.parseLong(service.keep(who, asset, "s", NoteChange.of("oldnote"), OptionalLong.empty()).rev());
+        long originalId = rows.find(user,asset).orElseThrow().id();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var armed = new AtomicBoolean();
+        var readConnection = new AtomicLong();
+        var readRows = mock(KeepRepository.class, org.mockito.AdditionalAnswers.delegatesTo(rows));
+        doAnswer(i -> {
+            var records = rows.findByIds(user, i.getArgument(1));
+            if (armed.compareAndSet(true, false)) {
+                assertThat(records).extracting(Keep::note).containsExactly("oldnote");
+                readConnection.set(db.queryForObject("SELECT CONNECTION_ID()", Long.class));
+                entered.countDown();
+                await(release);
+            }
+            return records;
+        }).when(readRows).findByIds(eq(user), anyCollection());
+        var pictures = mock(PictureMapper.class);
+        // The isolated fixture has no picture table. Read a reference from the real snapshot connection.
+        when(pictures.selectByIds(anyCollection())).thenAnswer(i -> {
+            var pic = new Picture();
+            pic.setId(asset);
+            pic.setSpaceId(user);
+            pic.setThumbnailUrl(db.queryForObject("SELECT fileName FROM asset WHERE id=?", String.class, asset));
+            return List.of(pic);
+        });
+        var visibility = new RecallVisibility(assets, pictures, null, devices::liveSources);
+        RecallScopeResolver scopes = id -> new RecallScope(id, List.of(user));
+        var lookup = new KeepLookupService(readRows, new KeepAssets(assets, scopes, visibility), new DesktopCaller(devices),
+                new LookupSearchFixture.Cache(), pg, manager, clock, new com.li.lipicturecloud.config.KeepProperties(300,.55,3,50));
+        var query = new float[1024];
+        query[0] = .6f;
+        query[1] = .8f;
+        var search = new LookupSearchFixture(assets, scopes, visibility, lookup, clock, manager, query).service;
+        var id = search.createForDesktop(who,"oldnote").searchId();
+        armed.set(true);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var pending = executor.submit(() -> search.getForDesktop(who,id,"one",0));
+            try {
+                await(entered);
+                if (action.equals("edit")) {
+                    service.editNote(who, asset, "newnote", rev);
+                    assertThat(rows.find(user, asset).orElseThrow().note()).isEqualTo("newnote");
+                } else {
+                    tx.executeWithoutResult(s -> {
+                        assertThat(db.queryForObject("SELECT CONNECTION_ID()", Long.class)).isNotEqualTo(readConnection.get());
+                        if (action.equals("revoke")) {
+                            assertThat(db.update("UPDATE device SET status='REVOKED' WHERE id=?", device)).isOne();
+                        } else {
+                            // Simulate the atomic replacement contract. The actual replacement entry point is T7-5.
+                            assertThat(rows.deleteByAssets(List.of(asset))).containsExactly(
+                                    new KeepRow(originalId, rev));
+                            assertThat(db.update("UPDATE asset SET fileName='after' WHERE id=?", asset)).isOne();
+                            assertThat(db.update("UPDATE asset_segment SET id=? WHERE assetId=?", IdWorker.getId(),asset)).isOne();
+                        }
+                    });
+                }
+            } finally {
+                release.countDown();
+            }
+            var page = pending.get(10, TimeUnit.SECONDS);
+            assertThat(page.kept()).singleElement().satisfies(item -> {
+                assertThat(item.note()).isEqualTo("oldnote");
+                assertThat(item.thumbnailUrl()).isEqualTo("before");
+                assertThat(item.rev()).isEqualTo(rev);
+            });
+        }
+        assertThat(search.getForDesktop(who,id,"one",0).kept()).isEmpty();
+        if (action.equals("edit")) {
+            var next = search.createForDesktop(who,"newnote").searchId();
+            assertThat(search.getForDesktop(who,next,"one",0).kept()).extracting(KeptItem::note).containsExactly("newnote");
+        }
+    }
+
+    @ParameterizedTest @CsvSource({"20,true", "120,true", "20,false", "120,false"})
+    void measureAccessToValidImageAfterRejectedRows(int count, boolean oldVersions) {
+        seed("cloud");
+        var vector = new float[1024];
+        vector[0] = 1;
+        long key = IdWorker.getId();
+        var measured = mock(com.li.lipicturecloud.domain.recall.AssetRepository.class,
+                org.mockito.AdditionalAnswers.delegatesTo(assets));
+        var pictures = mock(PictureMapper.class);
+        var pic = new Picture();
+        pic.setId(asset);
+        pic.setSpaceId(user);
+        when(pictures.selectByIds(anyCollection())).thenReturn(List.of(pic));
+        var visibility = new RecallVisibility(measured, pictures, null, devices::liveSources);
+        RecallScopeResolver scopes = id -> new RecallScope(id, List.of(user));
+        // Reuse connections while seeding the isolated fixtures. Timing starts only after commit.
+        tx.executeWithoutResult(status -> {
+            for (int n = 1; n <= count; n++) {
+                long id = oldVersions ? key : IdWorker.getId();
+                if (!oldVersions) {
+                    db.update("""
+                            INSERT INTO asset(id,kind,origin,ownerUserId,spaceId,pictureId,capturedAt,status)
+                            VALUES(?,'IMAGE','CLOUD',?,?,?,CURRENT_TIMESTAMP,'READY')
+                            """, id,user,other,id);
+                    db.update("INSERT INTO asset_segment(id,assetId,pageNo,model,promptVersion) VALUES(?,?,1,'m','v')",id,id);
+                    rows.insert(new Keep(id,user,id,"original",null,n,now));
+                }
+                assertThat(pg.add(id,n,user,Set.of("original"),vector)).isOne();
+            }
+            long valid = oldVersions ? key : IdWorker.getId();
+            rows.insert(new Keep(valid,user,asset,"original",null,500,now));
+            assertThat(pg.add(valid,500,user,Set.of("original"),vector)).isOne();
+        });
+        var cache = new LookupSearchFixture.Cache();
+        var lookup = new KeepLookupService(rows, new KeepAssets(measured, scopes, visibility), new DesktopCaller(devices),
+                cache, index, manager, Clock.systemUTC(), new com.li.lipicturecloud.config.KeepProperties(300,.55,3,50));
+        long start = System.nanoTime();
+        lookup.remember("benchmark",who,vector,Set.of("original"));
+        long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        var data = cache.begin("benchmark",user).orElseThrow().hits();
+        long segments = mockingDetails(measured).getInvocations().stream()
+                .filter(inv -> inv.getMethod().getName().equals("findSegment")).count();
+        long batches = mockingDetails(index).getInvocations().stream()
+                .filter(inv -> inv.getMethod().getName().equals("search")).count();
+        long firstSegmentBatches = mockingDetails(measured).getInvocations().stream()
+                .filter(inv -> inv.getMethod().getName().equals("firstSegmentIds")).count();
+        System.out.printf("PROBE_KEEP staleVersion=%s rejected=%d batches=%d findSegment=%d firstSegmentIds=%d elapsedMs=%d%n",
+                oldVersions, count, batches, segments, firstSegmentBatches, ms);
+        assertThat(data.matches()).extracting(KeepHits.Match::assetId).containsExactly(asset);
+        assertThat(batches).isEqualTo(count == 20 ? 2 : 3);
+        assertThat(segments).isZero();
+        assertThat(firstSegmentBatches).isEqualTo(oldVersions ? 1L : batches);
+    }
 }

@@ -1,6 +1,8 @@
 package com.li.lipicturecloud.controller;
 
 import com.li.lipicturecloud.application.recall.*;
+import com.li.lipicturecloud.application.device.DesktopCaller;
+import com.li.lipicturecloud.application.device.DesktopContext;
 import com.li.lipicturecloud.config.RecallProperties;
 import com.li.lipicturecloud.exception.*;
 import com.li.lipicturecloud.manager.auth.SpaceAuthorizationAccessService;
@@ -14,6 +16,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class RecallControllerTest {
@@ -76,5 +79,123 @@ class RecallControllerTest {
         assertThatThrownBy(()->controller.create(new RecallController.SearchRequest("图"),req)).hasMessage("找图功能暂未开启");
         assertThatThrownBy(()->controller.get("s","one",0,req)).hasMessage("找图功能暂未开启");
         verifyNoInteractions(users,provider,mock(com.li.lipicturecloud.application.document.DocumentService.class));
+    }
+
+    @Test void webAndUnverifiedDevicesNeverSeeKept() throws Exception {
+        enable();
+        var caller = mock(DesktopCaller.class);
+        controller.setDesktopCaller(caller);
+        var api = MockMvcBuilders.standaloneSetup(controller).build();
+        var plain = new RecallSearchService.Results(List.of(),0,0,true,0,null,null,null,false);
+        when(service.get(7,"s","one",0)).thenReturn(plain);
+        api.perform(get("/recall/searches/s").accept("application/json"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items").isArray())
+                .andExpect(jsonPath("$.data.kept").doesNotHaveJsonPath());
+        verifyNoInteractions(caller);
+        api.perform(get("/recall/searches/s").accept("application/json").header("X-LPC-Device","invalid"))
+                .andExpect(jsonPath("$.data.items").isArray())
+                .andExpect(jsonPath("$.data.kept").doesNotHaveJsonPath());
+        api.perform(post("/recall/searches").accept("application/json").contentType("application/json")
+                        .content("{\"query\":\"test\"}").header("X-LPC-Device","invalid"))
+                .andExpect(status().isOk());
+        verify(service, times(2)).get(7,"s","one",0);
+        verify(service).create(7,"test");
+        verifyNoMoreInteractions(service);
+    }
+
+    @Test void desktopSearchesArePrivateAndRevIsLossless() throws Exception {
+        enable();
+        var caller = mock(DesktopCaller.class);
+        var who = new DesktopContext(7, 12);
+        when(caller.resolve("fixture", 7)).thenReturn(java.util.Optional.of(who));
+        controller.setDesktopCaller(caller);
+        var builder = new org.springframework.http.converter.json.Jackson2ObjectMapperBuilder();
+        new com.li.lipicturecloud.config.JacksonConfig().longToStringCustomizer().customize(builder);
+        var api = MockMvcBuilders.standaloneSetup(controller).addFilters(new KeepPrivacyFilter())
+                .setMessageConverters(new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(
+                        builder.build())).build();
+        var item = new KeptItem(15, 9007199254740993L, "private-query", java.time.Instant.EPOCH, "private-note",
+                "DEVICE", null, null, 120, 240, null, "image.png", "IMAGE", 17L, "PC", "PAUSED");
+        when(service.getForDesktop(who, "s", "one", 0)).thenReturn(
+                new RecallSearchService.Results(List.of(),0,0,true,0,null,null,null,false).withKept(List.of(item)));
+        when(service.createForDesktop(who, "test")).thenReturn(new RecallSearchService.Created("s","one",0));
+        api.perform(post("/recall/searches").contentType("application/json")
+                        .content("{\"query\":\"test\"}").header("X-LPC-Device","fixture"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.searchId").value("s"));
+        api.perform(get("/recall/searches/s").header("X-LPC-Device","fixture"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.data.kept[0].reason").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.kept[0].queryText").value("private-query"))
+                .andExpect(jsonPath("$.data.kept[0].note").value("private-note"))
+                .andExpect(jsonPath("$.data.kept[0].rev").isString())
+                .andExpect(jsonPath("$.data.kept[0].rev").value("9007199254740993"))
+                .andExpect(jsonPath("$.data.kept[0].assetId").value("15"))
+                .andExpect(jsonPath("$.data.kept[0].deviceId").value("17"))
+                .andExpect(jsonPath("$.data.kept[0].sourceStatus").value("PAUSED"));
+        verify(service).createForDesktop(who,"test");
+        verify(service).getForDesktop(who,"s","one",0);
+        verifyNoMoreInteractions(service);
+    }
+
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    @Test void deviceLookupFailureFallsBackOnceForCreateAndGet(
+            org.springframework.boot.test.system.CapturedOutput output) throws Exception {
+        enable();
+        var caller = mock(DesktopCaller.class);
+        controller.setDesktopCaller(caller);
+        when(caller.resolve("fixture",7)).thenThrow(new IllegalStateException("not-for-logs"));
+        var api = MockMvcBuilders.standaloneSetup(controller).addFilters(new KeepPrivacyFilter()).build();
+        when(service.create(7,"test")).thenReturn(new RecallSearchService.Created("ordinary","one",0));
+        when(service.get(7,"ordinary","one",0)).thenReturn(
+                new RecallSearchService.Results(List.of(),0,0,true,0,null,null,null,false));
+        api.perform(post("/recall/searches").accept("application/json").contentType("application/json")
+                        .content("{\"query\":\"test\"}").header("X-LPC-Device","fixture"))
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.searchId").value("ordinary"))
+                .andExpect(header().string("Cache-Control","no-store"));
+        api.perform(get("/recall/searches/ordinary").accept("application/json").header("X-LPC-Device","fixture"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items").isArray())
+                .andExpect(jsonPath("$.data.kept").doesNotHaveJsonPath())
+                .andExpect(header().string("Cache-Control","no-store"));
+        verify(service).create(7, "test");
+        verify(service).get(7, "ordinary", "one", 0);
+        verifyNoMoreInteractions(service);
+        assertThat(output.getAll()).doesNotContain("not-for-logs");
+    }
+
+    @Test void identityFallbackNeverSwallowsApplicationOrLoginFailures() {
+        enable();
+        var req = mock(HttpServletRequest.class);
+        when(req.getHeader("X-LPC-Device")).thenReturn("fixture");
+        var caller = mock(DesktopCaller.class);
+        controller.setDesktopCaller(caller);
+        when(caller.resolve("fixture",7)).thenThrow(new IllegalStateException());
+        var input = new RecallController.SearchRequest("test");
+        when(service.create(7,"test")).thenThrow(new BusinessException(ErrorCode.OPERATION_ERROR,"quota"));
+        when(service.get(7,"s","one",0)).thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR,"missing"));
+        assertThatThrownBy(() -> controller.create(input,req)).hasMessage("quota");
+        assertThatThrownBy(() -> controller.get("s","one",0,req)).hasMessage("missing");
+        when(users.getLoginUser(req)).thenThrow(new BusinessException(ErrorCode.NOT_LOGIN_ERROR,"login"));
+        assertThatThrownBy(() -> controller.create(input,req)).hasMessage("login");
+        assertThatThrownBy(() -> controller.get("s","one",0,req)).hasMessage("login");
+        verify(caller, times(2)).resolve("fixture",7);
+        verify(service).create(7,"test");
+        verify(service).get(7,"s","one",0);
+        verifyNoMoreInteractions(service,caller);
+    }
+
+    @Test void verifiedDeviceDoesNotReplayCreationAfterAnOrdinaryFailure() {
+        enable();
+        var caller = mock(DesktopCaller.class);
+        var who = new DesktopContext(7,12);
+        var req = mock(HttpServletRequest.class);
+        when(req.getHeader("X-LPC-Device")).thenReturn("fixture");
+        when(caller.resolve("fixture",7)).thenReturn(java.util.Optional.of(who));
+        controller.setDesktopCaller(caller);
+        when(service.createForDesktop(who,"test")).thenThrow(new BusinessException(ErrorCode.OPERATION_ERROR,"quota"));
+        assertThatThrownBy(() -> controller.create(new RecallController.SearchRequest("test"),req)).hasMessage("quota");
+        verify(service).createForDesktop(who,"test");
+        verifyNoMoreInteractions(service);
     }
 }
