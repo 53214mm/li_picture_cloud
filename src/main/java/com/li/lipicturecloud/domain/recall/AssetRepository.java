@@ -97,4 +97,7 @@ public interface AssetRepository {
                                         java.util.function.Consumer<List<Long>> removeIndex);
     Set<Long> existingSegmentIds(Collection<Long> ids);
     List<Long> readyDeviceSegmentIdsAfter(long afterId, int limit);
+
+    /** 在调用方事务中锁住当前就绪的图片。 */
+    boolean lockReadyImage(long assetId);
 }

@@ -5,4 +5,5 @@
         xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
     <include file="changes/2026-12-02-recall-index.xml" relativeToChangelogFile="true"/>
+    <include file="changes/2026-12-19-keep-index.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

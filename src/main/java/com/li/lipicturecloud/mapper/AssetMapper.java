@@ -27,4 +27,8 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             VALUES (#{id}, 'TEXT', 'CLOUD', #{owner}, #{space}, #{document}, #{fileName}, #{captured}, 'PENDING', #{now})
             """)
     void insertTextDocument(long id, long owner, long space, long document, String fileName, Instant captured, Instant now);
+
+    @org.apache.ibatis.annotations.Select("SELECT id FROM asset WHERE id=#{id} AND kind='IMAGE' AND status='READY' FOR UPDATE")
+    @org.apache.ibatis.annotations.Options(useCache = false, flushCache = org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    Long lockReadyImage(long id);
 }

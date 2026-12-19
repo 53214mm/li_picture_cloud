@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="keep-conflict" author="test" dbms="mysql,h2">
+        <createTable tableName="asset_keep">
+            <column name="id" type="BIGINT"/>
+        </createTable>
+    </changeSet>
+    <changeSet id="keep-pg-conflict" author="test" dbms="postgresql">
+        <createTable tableName="recall_keep_index">
+            <column name="keep_id" type="BIGINT"><constraints primaryKey="true"/></column>
+            <column name="rev" type="BIGINT"/>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261219-keep" author="li-picture-cloud">
+        <preConditions onFail="HALT" onError="HALT">
+            <not><tableExists tableName="asset_keep"/></not>
+        </preConditions>
+        <sql><![CDATA[
+CREATE TABLE asset_keep (
+    id BIGINT PRIMARY KEY,
+    userId BIGINT NOT NULL,
+    assetId BIGINT NOT NULL,
+    queryText VARCHAR(512) NOT NULL,
+    note VARCHAR(512) NULL,
+    rev BIGINT NOT NULL,
+    keptAt TIMESTAMP NOT NULL,
+    createTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updateTime TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_asset_keep_user_asset UNIQUE (userId, assetId)
+);
+CREATE INDEX idx_asset_keep_asset ON asset_keep (assetId);
+        ]]></sql>
+        <rollback><dropTable tableName="asset_keep"/></rollback>
+    </changeSet>
+</databaseChangeLog>

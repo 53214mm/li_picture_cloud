@@ -460,4 +460,10 @@ public class MybatisAssetRepository implements AssetRepository {
     public List<Long> readyDeviceSegmentIdsAfter(long afterId, int limit) {
         return limit <= 0 ? List.of() : segments.readyDeviceSegmentIdsAfter(afterId, limit);
     }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean lockReadyImage(long assetId) {
+        return assets.lockReadyImage(assetId) != null;
+    }
 }

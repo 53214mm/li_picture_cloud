@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="pg-20261219-keep" author="li-picture-cloud">
+        <preConditions onFail="HALT" onError="HALT">
+            <not><tableExists tableName="recall_keep_index"/></not>
+        </preConditions>
+        <sql><![CDATA[
+CREATE TABLE recall_keep_index (
+    keep_id bigint NOT NULL,
+    rev bigint NOT NULL,
+    user_id bigint NOT NULL,
+    terms text[] NOT NULL,
+    vec vector(1024) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (keep_id, rev)
+);
+CREATE INDEX idx_recall_keep_user ON recall_keep_index (user_id);
+        ]]></sql>
+        <rollback><dropTable tableName="recall_keep_index"/></rollback>
+    </changeSet>
+</databaseChangeLog>
