@@ -1,5 +1,5 @@
 <template>
-  <main class="reader container">
+  <div class="reader container">
     <p v-if="error" role="alert">打不开这份文档：没有权限或文档已删除</p>
     <p v-else-if="!name" role="status">正在打开 PDF…</p>
     <template v-else>
@@ -12,7 +12,7 @@
       </div>
       <canvas ref="canvas" data-testid="pdf-page" :data-page="painted" :aria-label="'第 '+current+' 页'"></canvas>
     </template>
-  </main>
+  </div>
 </template>
 
 <script setup>

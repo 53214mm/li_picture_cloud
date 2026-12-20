@@ -55,10 +55,13 @@ async function monitor(page, baseURL, response) {
   records.set(page, report)
   page.on('pageerror', error => report.errors.push(error.message))
   page.on('console', message => { if (message.text().includes('[Vue warn]')) report.errors.push(message.text()) })
-  await page.exposeFunction('recordBridge', () => report.bridge.push('postMessage'))
+  await page.exposeFunction('recordBridge', method => report.bridge.push(method))
   await page.addInitScript(() => {
     const chrome = globalThis.chrome ??= {}
-    chrome.webview = { postMessage: () => globalThis.recordBridge() }
+    chrome.webview = {
+      postMessage: () => globalThis.recordBridge('postMessage'),
+      addEventListener: () => globalThis.recordBridge('addEventListener')
+    }
   })
   await page.route('**/*', async route => {
     const req = route.request()
@@ -192,6 +195,45 @@ test('P0 认证 503 不挂业务，重试后按开关恢复', async ({ page, bas
   expect((await status(page)).loads).toEqual([])
   await page.getByRole('button', { name: '重试', exact: true }).click()
   await expect(page.locator('h1', { hasText: '模拟设备' })).toBeVisible()
+})
+
+test('P2-B 模拟桌面菜单与页面入口分离，换号关闭账户，测试插槽不进包', async ({ page, baseURL }, info) => {
+  const report = await setup(page, baseURL)
+  await page.goto('/space/my')
+  await expect(page.locator('.my-space-page')).toBeVisible()
+  await changeFlags(page, { devicesEnabled: true })
+  await approve(page, 'ready')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const account = page.getByRole('button', { name: '打开账户菜单' })
+  await expect(page.locator('.space-actions a[href="/desktop/folders"]')).toBeVisible()
+  for (const [width, height] of [[1440, 900], [824, 742], [375, 812], [320, 700]]) {
+    await page.setViewportSize({ width, height })
+    await expectNoHorizontalOverflow(page)
+    await expect(nav).toHaveCount(1)
+    await expect(page.locator('.sidebar,.bottom-navigation,.workspace-toolbar a[href^="/desktop/"]')).toHaveCount(0)
+    await expect(page.locator('#workspace-main')).toHaveCount(1)
+    const actionLines = await page.locator('.space-actions a').evaluateAll(links => links.map(link => {
+      const range = link.ownerDocument.createRange()
+      range.selectNodeContents(link)
+      return range.getClientRects().length
+    }))
+    expect(actionLines, 'space action labels at ' + width).toEqual([1, 1, 1, 1])
+    await page.screenshot({ path: info.outputPath('workspace-' + width + '.png'), animations: 'disabled' })
+    const tools = nav.getByRole('button', { name: '工具' })
+    await tools.click()
+    await expect(page.getByRole('dialog')).not.toContainText('绫页任务')
+    await expect(page.locator('dialog a[href^="/desktop/"], [aria-label="绫页任务"]')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(tools).toBeFocused()
+  }
+  await account.click()
+  await expect(page.getByRole('dialog').locator('code')).toHaveText('42')
+  await call(page, 'change', '81')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.space-actions a[href="/desktop/folders"]')).toHaveCount(0)
+  await account.click()
+  await expect(page.getByRole('dialog').locator('code')).toHaveText('81')
+  expect(report.requests.some(r => r.path.startsWith('/api/') && /task|chat|recall/.test(r.path))).toBe(false)
 })
 
 test('P0 跨端开关、同账号重登、入口顺序与混排', async ({ page, baseURL }, info) => {

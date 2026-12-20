@@ -1,5 +1,5 @@
 <template>
-  <main class="recall-page container">
+  <div class="recall-page container">
     <h1>让绫页找图</h1>
     <p id="query-hint">说一句你记得的样子，比如“黑底的报错，提到了数据库连接”。</p>
     <form @submit.prevent="submit">
@@ -80,7 +80,7 @@
       </div>
       <button v-if="state.view === 'many' && part.hasMore" class="btn btn-outline more" @click="loadMore">继续看</button>
     </section>
-  </main>
+  </div>
 </template>
 
 <script setup>

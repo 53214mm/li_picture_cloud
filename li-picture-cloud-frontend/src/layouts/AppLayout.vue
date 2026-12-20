@@ -1,7 +1,7 @@
 <template>
-  <div class="app-layout">
+  <div class="app-layout" :class="{ 'workspace-shell': workspace }">
     <a class="skip-link" href="#workspace-main" :inert="legacyOverlay">跳到工作区</a>
-    <aside class="sidebar" :inert="legacyOverlay">
+    <aside v-if="!workspace" class="sidebar" :inert="legacyOverlay">
       <router-link to="/space/my" class="brand" aria-label="LiPictureCloud 我的空间"><span class="brand-short">LP</span><span class="brand-full">LiPictureCloud</span></router-link>
       <div class="sidebar-navigation">
         <div class="desktop-navigation"><AppNavigation /></div>
@@ -12,54 +12,82 @@
     <div class="app-content">
       <AppToolbar
         :inert="legacyOverlay"
+        :workspace="navigation"
+        :account-name="accountName"
+        :initial="accountInitial"
         :title="route.meta.title"
-        :section="route.meta.section"
+        :section="route.name === 'picture-detail' ? pictureSection : route.meta.section"
         :navigation-open="panel === 'navigation'"
         :account-open="panel === 'account'"
         @navigation="panel = 'navigation'"
         @account="panel = 'account'"
-      />
+      >
+        <template v-if="$slots['lingye-task'] && size !== 'narrow'" #lingye-task>
+          <slot name="lingye-task" :label="size === 'compact' ? '任务' : '绫页任务'" accessible-label="绫页任务" />
+        </template>
+      </AppToolbar>
       <AppMain :workspace="route.meta.workspace" :frame="route.meta.frame"><slot /></AppMain>
       <SiteFooter :inert="legacyOverlay" />
     </div>
-    <nav class="bottom-navigation" aria-label="快捷导航" :inert="legacyOverlay">
+    <nav v-if="!workspace" class="bottom-navigation" aria-label="快捷导航" :inert="legacyOverlay">
       <router-link to="/space/my" :aria-current="route.meta.section === 'spaces' ? 'page' : undefined"><ShellIcon name="spaces" /><span>空间</span></router-link>
       <router-link to="/gallery" :aria-current="route.meta.section === 'gallery' ? 'page' : undefined"><ShellIcon name="gallery" /><span>图库</span></router-link>
       <button v-if="companionEnabled" type="button" class="companion-tab" aria-label="和绫页互动" aria-haspopup="dialog"
               :aria-expanded="panel === 'companion'" @click="interaction.open()"><ShellIcon name="companion" /><span>伙伴</span></button>
       <button type="button" aria-haspopup="dialog" :aria-expanded="panel === 'navigation'" @click="panel = 'navigation'"><ShellIcon name="more" /><span>更多</span></button>
     </nav>
-    <ShellDialog :open="panel === 'navigation'" title="导航" :return-focus="focusNavigation" @close="panel = null">
+    <ShellDialog v-if="!workspace" :open="panel === 'navigation'" title="导航" :return-focus="focusNavigation" @close="panel = null">
       <div @click="closeOnLink"><AppNavigation /></div>
       <div class="drawer-links" @click="closeOnLink">
         <CompanionPresenceSlot v-if="companionEnabled && panel === 'navigation'" :active="route.meta.section === 'companion'" />
         <router-link to="/gallery">图库搜索</router-link>
       </div>
     </ShellDialog>
-    <ShellDialog :open="panel === 'account'" title="账户" side="right" @close="panel = null">
-      <div class="account-summary">
-        <span class="account-avatar" aria-hidden="true">{{ accountInitial }}</span>
-        <div>
-          <strong>{{ accountName }}</strong>
-          <p v-if="accountIdentifier">账号：{{ accountIdentifier }}</p>
+    <ShellDialog :open="toolsOpen || panel === 'account'" :title="toolsOpen ? '工作区工具' : '账户'"
+                 :workspace="workspace" side="right" :return-focus="focusNavigation" @close="panel = null">
+      <template v-if="toolsOpen">
+        <div class="workspace-links" @click="closeOnLink">
+          <template v-for="item in navigation.tools" :key="item.to">
+            <CompanionPresenceSlot v-if="item.id === 'companion'" :item="item" />
+            <router-link v-else :to="item.to" :aria-label="item.hint">
+              <span>{{ item.label }}<small v-if="item.hint">默认公共图库，可改为自建空间</small></span>
+              <ShellIcon name="chevron" />
+            </router-link>
+          </template>
         </div>
-      </div>
-      <div class="account-actions">
-        <LpButton class="logout-button" variant="quiet" :disabled="loggingOut" @click="logout">{{ loggingOut ? '正在退出…' : '退出登录' }}</LpButton>
-      </div>
-      <p v-if="logoutError" role="alert" class="logout-error">{{ logoutError }}</p>
+        <slot v-if="size === 'narrow'" name="lingye-task" label="绫页任务" accessible-label="绫页任务" />
+      </template>
+      <template v-if="panel === 'account' || (toolsOpen && size === 'narrow')">
+        <div class="account-summary">
+          <span :class="workspace ? 'workspace-avatar' : 'account-avatar'" aria-hidden="true">{{ accountInitial }}</span>
+          <div>
+            <h3 v-if="toolsOpen">账户</h3>
+            <strong>{{ accountName }}</strong>
+            <p v-if="workspace && accountId">用户 ID <code>{{ accountId }}</code></p>
+            <p v-else-if="!workspace && accountIdentifier">账号：{{ accountIdentifier }}</p>
+          </div>
+        </div>
+        <div class="account-actions">
+          <LpButton class="logout-button" variant="quiet" :disabled="loggingOut" @click="logout">{{ loggingOut ? '正在退出…' : '退出登录' }}</LpButton>
+        </div>
+        <p v-if="logoutError" role="alert" class="logout-error">{{ logoutError }}</p>
+      </template>
     </ShellDialog>
     <ShellDialog v-if="companionEnabled" :open="panel === 'companion'" title="和绫页互动" side="right"
-                 :return-focus="focusCompanion" @close="panel = null">
+                 :workspace="workspace" :return-focus="focusCompanion" @close="panel = null">
       <CompanionInteractionPanel v-if="panel === 'companion'" @close="panel = null" />
     </ShellDialog>
   </div>
 </template>
 <script setup>
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, provide, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { COMPANION_UI_ENABLED } from '@/config/features'
+import { pictureSectionKey, usesWorkspaceToolbar } from '@/constants/shell'
+import { buildWorkspaceNavigation } from '@/constants/navigation'
+import { exactEntityId } from '@/utils/entityId'
+import '@/styles/workspace.css'
 import AppNavigation from '@/components/shell/AppNavigation.vue'
 import AppToolbar from '@/components/shell/AppToolbar.vue'
 import AppMain from '@/components/shell/AppMain.vue'
@@ -77,10 +105,19 @@ const route = useRoute()
 const router = useRouter()
 const companionEnabled = COMPANION_UI_ENABLED
 const panel = ref(null)
+const workspace = computed(() => usesWorkspaceToolbar(route.name))
+const pictureSection = ref('')
+provide(pictureSectionKey, pictureSection)
+const toolsOpen = computed(() => workspace.value && panel.value === 'navigation')
+const size = ref('wide')
+const navigation = computed(() => workspace.value
+  ? buildWorkspaceNavigation({ isAdmin: user.isAdmin, companionEnabled, size: size.value })
+  : null)
 const legacyOverlay = useLegacyOverlayIsolation()
 const loggingOut = ref(false)
 const logoutError = ref('')
 const accountName = computed(() => user.currentUser?.userName || user.currentUser?.userAccount || '已登录')
+const accountId = computed(() => exactEntityId(user.currentUser?.id))
 const accountIdentifier = computed(() => {
   const account = user.currentUser?.userAccount
   return account && account !== accountName.value ? account : ''
@@ -97,16 +134,17 @@ watch(() => interaction.requestNumber, () => {
 })
 watch(panel, (value, previous) => { if (previous === 'companion' && value !== 'companion') interaction.close() })
 watch(legacyOverlay, active => { if (active) panel.value = null })
-watch(() => user.currentUser?.id, () => { panel.value = null })
+watch(() => user.currentUser?.id, () => { panel.value = null; logoutError.value = '' })
 function closeOnLink(event) { if (event.target.closest('a[href]')) panel.value = null }
 function focusNavigation() {
-  const menu = document.querySelector('.app-toolbar .menu-button')
+  const menu = document.querySelector('.workspace-tools, .app-toolbar .menu-button')
   if (menu?.getClientRects().length) menu.focus()
   else document.querySelector('.sidebar .brand')?.focus()
 }
 function focusCompanion() {
   const trigger = [...document.querySelectorAll('.presence__mark, .companion-tab')].find(el => el.getClientRects().length && !el.closest('dialog:not([open])'))
-  trigger?.focus()
+  if (trigger) trigger.focus()
+  else focusNavigation()
 }
 function onHidden() {
   interaction.cancelDrag()
@@ -124,12 +162,21 @@ async function logout() {
   } finally { loggingOut.value = false }
 }
 let breakpoints = []
-function onBreakpoint() { if (panel.value === 'navigation') panel.value = null }
+function onBreakpoint() {
+  if (workspace.value) size.value = breakpoints[0].matches ? 'narrow' : breakpoints[1].matches ? 'compact' : 'wide'
+  if (panel.value === 'navigation') panel.value = null
+}
+function syncBreakpoints() {
+  breakpoints.forEach(query => query.removeEventListener('change', onBreakpoint))
+  const queries = workspace.value ? ['(max-width: 600px)', '(max-width: 980px)'] : ['(min-width: 768px)', '(min-width: 1024px)']
+  breakpoints = queries.map(query => window.matchMedia(query))
+  onBreakpoint()
+  breakpoints.forEach(query => query.addEventListener('change', onBreakpoint))
+}
+watch(workspace, syncBreakpoints, { immediate: true })
 onMounted(() => {
   document.addEventListener('visibilitychange', onHidden)
   document.addEventListener('dragend', interaction.cancelDrag)
-  breakpoints = [768, 1024].map(width => window.matchMedia(`(min-width: ${width}px)`))
-  breakpoints.forEach(query => query.addEventListener('change', onBreakpoint))
 })
 onBeforeUnmount(() => {
   breakpoints.forEach(query => query.removeEventListener('change', onBreakpoint))
@@ -148,6 +195,8 @@ onBeforeUnmount(() => {
 .sidebar-navigation { flex: 1; min-height: 0; overflow-y: auto; }
 .rail-navigation { display: none; }
 .app-content { display: flex; flex-direction: column; min-width: 0; }
+.app-layout.workspace-shell { grid-template-columns: minmax(0, 1fr); padding-bottom: 0; }
+.workspace-shell .app-content { min-height: 100dvh; }
 .bottom-navigation { display: none; }
 .drawer-links { display: grid; gap: 12px; margin-top: 24px; }
 .drawer-links > a { padding: 12px; min-height: 44px; font-size: 0.875rem; }

@@ -1,9 +1,12 @@
 <template>
-  <div class="presence" :class="{ 'is-drop-target': interaction.dragging }" :aria-current="active ? 'page' : undefined"
+  <div class="presence" :class="{ 'is-drop-target': interaction.dragging, 'presence--inline': item }" :aria-current="active ? 'page' : undefined"
        @dragover="interaction.dragOver" @drop.stop="interaction.drop">
     <button type="button" class="presence__mark" aria-label="和绫页互动" aria-haspopup="dialog" title="和绫页互动"
             @click="interaction.open()"><CompanionPresence :presentation="presentation" /></button>
-    <router-link to="/companion" class="presence__label" aria-label="伙伴空间" :aria-current="active ? 'page' : undefined">
+    <router-link v-if="item" :to="item.to" class="presence__link">
+      {{ item.label }}<ShellIcon name="chevron" />
+    </router-link>
+    <router-link v-else to="/companion" class="presence__label" aria-label="伙伴空间" :aria-current="active ? 'page' : undefined">
       <span class="presence__full">{{ interaction.dragging ? '拖入以选图' : '伙伴空间' }}</span><span class="presence__short">伙伴</span>
       <ShellIcon name="chevron" class="presence__arrow" />
     </router-link>
@@ -17,7 +20,7 @@ import { useCompanionPresentationStore } from '@/stores/companionPresentation'
 import { useCompanionInteractionStore } from '@/stores/companionInteraction'
 const interaction = useCompanionInteractionStore()
 const { presentation } = storeToRefs(useCompanionPresentationStore())
-defineProps({ active: Boolean })
+defineProps({ active: Boolean, item: { type: Object, default: null } })
 </script>
 <style scoped>
 /* Static navigation artwork; it does not imply ownership or online status. */
@@ -35,5 +38,11 @@ defineProps({ active: Boolean })
   .presence__full, .presence__arrow { display: none; }
   .presence__short { display: inline; }
 }
+.presence.presence--inline { flex-direction: row; min-height: 44px; padding: 0; gap: 6px; border: 0; color: inherit; background: transparent; white-space: nowrap; }
+.presence--inline .presence__mark { background: transparent; }
+.presence--inline .presence__link { display: flex; align-items: center; justify-content: space-between; min-height: 44px; flex: 1; border-radius: var(--lp-radius-m); }
+.presence--inline .presence__link:hover { color: var(--lp-accent-strong); text-decoration: underline; }
+.presence--inline .presence__mark:hover { background: var(--lp-accent-soft); }
+.workspace-bar .presence__link .shell-icon { display: none; }
 @media (prefers-reduced-motion: reduce) { .presence { transition: none; } }
 </style>

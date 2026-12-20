@@ -26,6 +26,27 @@ export function buildAppNavigation({ isAdmin, companionEnabled }) {
   ]
 }
 
+// Reuse the same gated destinations as the sidebar. Move each link, never clone it.
+export function buildWorkspaceNavigation({ isAdmin, companionEnabled, size }) {
+  const groups = buildAppNavigation({ isAdmin, companionEnabled })
+  const [home, ...management] = groups.find(group => group.id === 'spaces').items
+  const gallery = groups.find(group => group.id === 'gallery')
+  const primary = [{ ...home, id: 'spaces' }, { ...gallery, label: '公共图库' }]
+  const tools = [...management]
+  const actions = []
+  if (companionEnabled) {
+    const destination = size === 'wide' ? primary : tools
+    destination.push({ id: 'companion', label: '伙伴', to: '/companion' })
+  }
+  for (const group of groups) {
+    if (group.id === 'tools' || group.id === 'admin') tools.push(...group.items)
+  }
+  const upload = { label: '图库上传', to: '/upload', hint: '图库上传，默认公共图库，可改为自建空间' }
+  if (size === 'narrow') tools.push(upload)
+  else actions.push(upload)
+  return { primary, tools, actions }
+}
+
 // Retained for legacy consumers until their navigation migrates.
 export function buildNavigationGroups({ isLoggedIn, isAdmin, companionEnabled = true }) {
   const groups = [

@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <dialog ref="dialog" class="shell-dialog" :class="`shell-dialog--${side}`" :aria-labelledby="titleId" @cancel.prevent="emit('close')" @click="onBackdrop" @keydown="trapFocus">
+    <dialog ref="dialog" class="shell-dialog" :class="workspace ? 'workspace-dialog' : `shell-dialog--${side}`" :aria-labelledby="titleId" @cancel.prevent="emit('close')" @click="onBackdrop" @keydown="trapFocus">
       <section class="shell-dialog__panel">
         <header>
           <h2 :id="titleId">{{ title }}</h2>
@@ -13,7 +13,7 @@
 </template>
 <script setup>
 import { ref, watch, nextTick, onBeforeUnmount, useId } from 'vue'
-const props = defineProps({ open: Boolean, title: { type: String, required: true }, side: { type: String, default: 'left' }, returnFocus: { type: Function, default: null } })
+const props = defineProps({ open: Boolean, workspace: Boolean, title: { type: String, required: true }, side: { type: String, default: 'left' }, returnFocus: { type: Function, default: null } })
 const emit = defineEmits(['close'])
 const dialog = ref(null)
 const closeButton = ref(null)
@@ -62,4 +62,8 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 h2 { font-size: 1rem; }
 .close-button { min-height: 44px; padding: 8px 12px; color: var(--lp-text-secondary); border-radius: var(--lp-radius-s); }
 .close-button:hover { background: var(--lp-bg-subtle); }
+.workspace-dialog[open] { display: grid; place-items: center; }
+.workspace-dialog .shell-dialog__panel { width: min(460px, 100% - 32px); height: auto; max-height: calc(100dvh - 40px); padding: clamp(16px, 4vw, 26px); border-radius: var(--lp-radius-l); }
+.workspace-dialog header { margin-bottom: var(--lp-space-4); }
+.workspace-dialog h2 { font-size: 1.25rem; }
 </style>

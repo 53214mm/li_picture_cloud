@@ -111,6 +111,7 @@
 
     <!-- 分享弹窗 -->
     <ShareModal
+      v-if="picture?.id != null"
       :visible="showShare"
       :picture-id="picture?.id"
       :title="picture?.name"
@@ -191,7 +192,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onUnmounted } from 'vue'
+import { ref, reactive, computed, inject, watch, onMounted, onBeforeUnmount, onUnmounted } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { getPictureVOById, editPicture, deletePicture, reviewPicture, getPictureTagCategory, uploadPicture } from '@/api/picture'
@@ -201,6 +202,7 @@ import AddToSpaceButton from '@/components/AddToSpaceButton.vue'
 import ImageEditModal from '@/components/ImageEditModal.vue'
 import { getSpaceVOById } from '@/api/space'
 import { SPACE_TYPE } from '@/constants/space'
+import { pictureSectionKey, pictureToolbarSection } from '@/constants/shell'
 import { collaborationMode } from '@/utils/spaceAccess'
 import { COMPANION_UI_ENABLED } from '@/config/features'
 import { useCompanionInteractionStore } from '@/stores/companionInteraction'
@@ -224,6 +226,14 @@ const showShare = ref(false)
 const showImageEditor = ref(false)
 const permissions = ref([])
 const pictureSpaceType = ref(null)
+// Publish only the current section. resetDetail clears both sources before any new read.
+const pictureSection = inject(pictureSectionKey, null)
+if (pictureSection) {
+  watch([picture, permissions], ([detail, granted]) => {
+    pictureSection.value = pictureToolbarSection(detail, granted)
+  }, { immediate: true, flush: 'sync' })
+  onBeforeUnmount(() => { pictureSection.value = '' })
+}
 const detailError = ref('')
 // 通过后端代理加载 COS 图片，避免 Canvas 跨域 taint
 const imageEditorSrc = computed(() => {

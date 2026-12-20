@@ -1,3 +1,5 @@
+import { exactEntityId } from '../utils/entityId.js'
+
 const publicPage = title => ({ title, layout: 'public', frame: 'legacy' })
 const workspace = (title, section, width = 'wide', admin = false) => ({
   title, section, layout: 'app', workspace: width, frame: 'legacy',
@@ -20,6 +22,21 @@ export function buildShellBreadcrumb(meta = {}) {
     { label: root.label, ...(root.to ? { to: root.to } : {}) },
     { label: meta.title }
   ]
+}
+
+// AppLayout is selected only after authentication. Anonymous pictures stay public.
+const toolbarRoutes = new Set(['my-space', 'space-detail', 'picture-detail', 'document-detail', 'recall'])
+export function usesWorkspaceToolbar(name) {
+  return toolbarRoutes.has(name)
+}
+
+// A direct detail read can also show an unapproved image. Match the gallery's
+// public-list condition. An omitted spaceId is not evidence of public scope.
+export const pictureSectionKey = Symbol('pictureSection')
+export function pictureToolbarSection(picture, permissions) {
+  if (picture?.spaceId === null && picture.reviewStatus === 1) return 'gallery'
+  if (exactEntityId(picture?.spaceId) && Array.isArray(permissions) && permissions.includes('picture:view')) return 'spaces'
+  return ''
 }
 
 // Width is an interface for later migrations; legacy pages retain their own containers.

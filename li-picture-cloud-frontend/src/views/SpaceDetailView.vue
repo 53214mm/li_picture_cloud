@@ -189,6 +189,7 @@
 
     <!-- 分享弹窗 -->
     <ShareModal
+      v-if="sharePic?.id != null"
       :visible="showShare"
       :picture-id="sharePic?.id"
       :title="sharePic?.name"

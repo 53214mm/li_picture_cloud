@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
+import { workspaceTests } from './workspace.js'
 
 // The deployed HTML references Google Fonts. Keep frontend-only tests offline.
 test.beforeEach(async ({ page, baseURL }) => {
@@ -103,7 +104,7 @@ test('public landing stays public; gallery is adaptive; account logout clears sh
   await expect(page.locator('.public-layout')).toBeVisible()
   await page.getByLabel('首页主要操作').getByRole('link', { name: '进入空间', exact: true }).click()
   await expect(page.locator('.app-layout')).toBeVisible()
-  await page.locator('.desktop-navigation').getByRole('link', { name: '图库', exact: true }).click()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '公共图库' }).click()
   await expect(page.locator('.app-main.workspace--fluid.frame--legacy')).toBeVisible()
   await page.getByRole('button', { name: '打开账户菜单' }).click()
   await page.getByRole('button', { name: '退出登录', exact: true }).click()
@@ -119,7 +120,7 @@ test('public landing stays public; gallery is adaptive; account logout clears sh
 test('scheme A widths and mobile drawer keyboard isolation, route close and scroll restoration', async ({ page }, testInfo) => {
   await fixture(page)
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/space/my')
+  await page.goto('/spaces')
   await expect(page.locator('.sidebar')).toHaveCSS('width', '224px')
   await expect(page.locator('.app-main')).toHaveCSS('padding-left', '0px')
   await expectNoHorizontalOverflow(page)
@@ -204,7 +205,7 @@ test('a retry that establishes a guest session goes to login with the deep link'
 test('navigation disclosures align with primary entries, animate and remain keyboard-safe', async ({ page }, testInfo) => {
   await fixture(page, { user: { ...member, userRole: 'admin' } })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/space/my')
+  await page.goto('/spaces')
   const nav = page.locator('.desktop-navigation')
   const spacesToggle = nav.getByRole('button', { name: '空间', exact: true })
   const toolsToggle = nav.getByRole('button', { name: '工具', exact: true })
@@ -244,7 +245,7 @@ test('navigation disclosures align with primary entries, animate and remain keyb
 test('space disclosure, semantic breadcrumbs and compact toolbar actions remain consistent', async ({ page }, testInfo) => {
   await fixture(page, { user: { ...member, userRole: 'admin' } })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/space/my')
+  await page.goto('/spaces')
   const nav = page.locator('.desktop-navigation')
   const spacesToggle = nav.getByRole('button', { name: '空间', exact: true })
   const controlled = await spacesToggle.getAttribute('aria-controls')
@@ -317,24 +318,24 @@ test('required smoke screenshots preserve shell hierarchy and landing accent', a
   await page.goto('/')
   await expect(page.locator('.landing-hero .landing-kicker')).toHaveCSS('color', 'rgb(56, 80, 122)')
   await page.setViewportSize({ width: 768, height: 900 })
-  await page.goto('/space/my')
+  await page.goto('/spaces')
   await expectNoHorizontalOverflow(page)
   await expect(page.locator('.location > a')).toBeHidden()
   await expect(page.locator('.location > .separator')).toBeHidden()
-  await expect(page.locator('.location > [aria-current="page"]').last()).toHaveText('我的空间')
-  await page.screenshot({ path: testInfo.outputPath('space-my-768.png'), fullPage: true })
+  await expect(page.locator('.location > [aria-current="page"]').last()).toHaveText('空间管理')
+  await page.screenshot({ path: testInfo.outputPath('spaces-768.png'), fullPage: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await expectNoHorizontalOverflow(page)
   await expect(page.locator('.location > a')).toBeHidden()
   await expect(page.locator('.location > .separator')).toBeHidden()
-  await expect(page.locator('.location > [aria-current="page"]').last()).toHaveText('我的空间')
-  await page.screenshot({ path: testInfo.outputPath('space-my-390.png'), fullPage: true })
+  await expect(page.locator('.location > [aria-current="page"]').last()).toHaveText('空间管理')
+  await page.screenshot({ path: testInfo.outputPath('spaces-390.png'), fullPage: true })
 })
 
 test('feature links expose tools and companion only in enabled builds', async ({ page }, testInfo) => {
   await fixture(page, { user: { ...member, userRole: 'admin' } })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/space/my')
+  await page.goto('/spaces')
   const nav = page.locator('.desktop-navigation')
   await expect(nav.getByText('管理', { exact: true })).toBeVisible()
   if (testInfo.project.name === 'production-default') {
@@ -406,16 +407,15 @@ async function monitor(page, baseURL, response) {
   page.on('console', message => {
     const warning = message.text()
     if (!warning.includes('[Vue warn]')) return
-    // e6f9f33 的详情页在数据返回前已挂载隐藏的分享框。只单列这一条开发版告警。
-    if (report.detailWarnings && warning.includes('prop "pictureId". Expected String | Number, got Undefined')
-      && warning.includes('<ShareModal visible=false picture-id=undefined') && warning.includes('<PictureDetailView ')) {
-      report.detailWarnings.push(warning)
-    } else report.errors.push(warning)
+    report.errors.push(warning)
   })
-  await page.exposeFunction('recordBridge', () => report.bridge.push('postMessage'))
+  await page.exposeFunction('recordBridge', method => report.bridge.push(method))
   await page.addInitScript(() => {
     const chrome = globalThis.chrome ??= {}
-    chrome.webview = { postMessage: () => globalThis.recordBridge() }
+    chrome.webview = {
+      postMessage: () => globalThis.recordBridge('postMessage'),
+      addEventListener: () => globalThis.recordBridge('addEventListener')
+    }
   })
   await page.route('**/*', async route => {
     const req = route.request()
@@ -479,17 +479,17 @@ async function webFixture(page, baseURL, options = {}) {
     const file = async (body, contentType) => { await route.fulfill({ body, contentType }); return true }
     switch (key) {
       case 'GET /api/user/current':
-        if (status === 200) return ok(member)
+        if (status === 200) return ok(options.user === undefined ? member : options.user)
         await route.fulfill({ status, json: { code: 50000, message: '未就绪' } })
         return true
       case 'POST /api/user/login': status = 200; return ok(member)
       case 'POST /api/user/logout': status = 401; return ok(true)
-      case 'POST /api/space/list/page/vo': return ok({ records: [], total: 0 })
-      case 'GET /api/space/list/level':
-      case 'POST /api/spaceUser/list/my': return ok([])
+      case 'POST /api/space/list/page/vo': return ok({ records: options.spaces || [], total: options.spaces?.length || 0 })
+      case 'GET /api/space/list/level': return ok([])
+      case 'POST /api/spaceUser/list/my': return ok(options.memberships || [])
       case 'GET /fixture/cloud.png': return file(png, 'image/png')
       case 'GET /fixture/broken.png': return file('broken', 'image/png')
-      case 'GET /api/picture/get/vo': return ok({ id: 501, name: cloud.fileName, url: cloud.thumbnailUrl })
+      case 'GET /api/picture/get/vo': return ok(options.picture || { id: 501, name: cloud.fileName, url: cloud.thumbnailUrl, spaceId: null, reviewStatus: 1 })
       case 'GET /api/picture/tag_category': return ok({ tagList: [], categoryList: [] })
       case 'POST /api/recall/searches': return ok({ searchId: 's' + (++posts), view: 'one' })
       case 'GET /api/recall/searches/s1':
@@ -504,12 +504,13 @@ async function webFixture(page, baseURL, options = {}) {
       case 'GET /api/document/901/file': return file(fourPages(), 'application/pdf')
       case 'GET /api/document/901/content': return ok({ name: text.fileName, format: 'TXT',
         blocks: Array.from({ length: 30 }, (_, i) => ({ no: i + 1, type: 'p', text: 'abcdef', joined: i === 7 })) })
-      default: return false
+      default: return options.respond?.(route, key, ok) || false
     }
   })
 }
 
 const pdfUrl = '/document/901?page=4'
+test.describe('P2-B', () => workspaceTests(webFixture))
 const startUrl = '/document/901/read?block=7&at=0&len=2'
 const splitUrl = '/document/901/read?block=8&at=-3&len=6'
 const relatedUrl = '/document/901/read?block=9'
@@ -590,11 +591,9 @@ test('P0 网页无桌面模块，混排、键盘、缓存与翻页复用查询',
   await expect(cards).toHaveCount(4)
   expect(searches().filter(r => r.method === 'POST').map(r => JSON.parse(r.body))).toEqual([{ query }, { query }])
   expect(searches().at(-1).path).toBe('/api/recall/searches/s2')
-  if (info.project.name === 'development') report.detailWarnings = []
   await cards.first().locator('a').click()
   await expect(page).toHaveURL(baseURL + '/picture/501')
   await expect(page.locator('.pic-name')).toHaveText(cloud.fileName)
-  expect(report.detailWarnings?.length ?? 0).toBeLessThanOrEqual(1)
 })
 
 test('P0 无模块时直达不可用，原创建、上传与退出重登可用', async ({ page, baseURL }) => {

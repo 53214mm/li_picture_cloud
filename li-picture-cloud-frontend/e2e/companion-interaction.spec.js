@@ -68,19 +68,23 @@ test('Shell keyboard interaction traps focus, restores it and does not manufactu
   expect(state.errors).toEqual([])
 })
 
-test('navigation drawer hands off to one interaction dialog and legacy overlays isolate triggers', async ({ page }) => {
+test('navigation drawer and workspace tools hand off to one interaction dialog and sharing isolates triggers', async ({ page }) => {
   const state = await fixture(page)
   await page.setViewportSize({ width: 820, height: 900 })
-  await page.goto('/picture/11')
-  await page.getByRole('button', { name: '打开导航菜单' }).click()
-  await page.getByRole('dialog', { name: '导航', exact: true }).getByRole('button', { name: '和绫页互动' }).click()
-  await expect(panel(page)).toBeVisible()
-  await expect(page.locator('dialog[open]')).toHaveCount(1)
-  await page.keyboard.press('Escape')
-  await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden')
+  for (const [path, button, title] of [['/gallery', '打开导航菜单', '导航'], ['/picture/11', '工具', '工作区工具']]) {
+    await page.goto(path)
+    await page.getByRole('button', { name: button, exact: true }).click()
+    await page.getByRole('dialog', { name: title, exact: true }).getByRole('button', { name: '和绫页互动' }).click()
+    await expect(panel(page)).toBeVisible()
+    await expect(page.locator('dialog[open]')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden')
+  }
   await page.getByRole('button', { name: '分享', exact: true }).click()
-  await expect(page.locator('.sidebar')).toHaveAttribute('inert', '')
+  await expect(page.locator('.workspace-toolbar')).toHaveAttribute('inert', '')
   await expect(panel(page)).not.toBeVisible()
+  await page.getByRole('button', { name: '关闭分享弹窗' }).click()
+  await expect(page.locator('.workspace-toolbar')).not.toHaveAttribute('inert')
   noFeed(state)
   expect(state.errors).toEqual([])
 })
@@ -166,8 +170,10 @@ test('closing an inspection discards its late reply; arrival rechecks revoked ac
   await page.getByRole('button', { name: '选给绫页' }).click()
   await expect(panel(page).getByRole('status').filter({ hasText: '正在确认图片与所属空间' })).toBeVisible()
   await page.keyboard.press('Escape')
+  const late = page.waitForResponse(r => r.url().endsWith('/api/picture/get/vo?id=11'))
   held.release()
-  await shell(page).click()
+  await page.locator('.workspace-toolbar').getByRole('button', { name: '和绫页互动' }).click()
+  await (await late).finished()
   await expect(panel(page).locator('.interaction-picture')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await page.unroute('**/api/picture/get/vo?id=11')
@@ -255,10 +261,15 @@ test('uncertain feed retains its key and selection when another picture is hande
 
 test.describe('touch fallback', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
-  test('bottom trigger and detail action remain usable without drag or hover', async ({ page }, testInfo) => {
+  test('bottom trigger, workspace tools and detail action work without drag or hover', async ({ page }, testInfo) => {
     const state = await fixture(page)
-    await page.goto('/picture/11')
+    await page.goto('/gallery')
     await page.locator('.bottom-navigation .companion-tab').tap()
+    await expect(panel(page)).toBeVisible()
+    await panel(page).getByRole('button', { name: '关闭菜单' }).tap()
+    await page.goto('/picture/11')
+    await page.getByRole('button', { name: '工具', exact: true }).tap()
+    await page.getByRole('dialog', { name: '工作区工具' }).getByRole('button', { name: '和绫页互动' }).tap()
     await expect(panel(page)).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('interaction-mobile.png') })
     await panel(page).getByRole('button', { name: '关闭菜单' }).tap()
