@@ -19,6 +19,7 @@ import com.li.lipicturecloud.infrastructure.persistence.keep.*;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import java.time.Duration;
 import java.time.Clock;
 
 @Configuration(proxyBeanMethods=false)
@@ -41,6 +42,14 @@ public class KeepConfiguration {
 
         @Bean KeepAssets keepAssets(AssetRepository assets,RecallScopeResolver scopes,RecallVisibility visibility) {
             return new KeepAssets(assets,scopes,visibility);
+        }
+
+        @Bean(initMethod="start",destroyMethod="close")
+        KeepRepairJob keepRepairJob(KeepRepository rows, KeepCleanupQueue queue, JdbcTemplate db,
+                                    KeepIndex index, RecallEmbedder embedder, PlatformTransactionManager manager,
+                                    Clock clock, KeepProperties config) {
+            return new KeepRepairJob(rows, queue, new JdbcKeepRepairStore(db), index, embedder,
+                    manager, clock, config.keepRebuildLimit(), Duration.ofMinutes(10));
         }
 
         @Bean(initMethod="start",destroyMethod="close")

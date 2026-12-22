@@ -48,9 +48,32 @@ class KeepSwitchTest {
                 .run(c -> {
                     assertThat(c).hasSingleBean(KeepController.class).hasSingleBean(KeepService.class);
                     assertThat(c).hasSingleBean(KeepLookup.class);
+                    assertThat(c).hasSingleBean(KeepRepairJob.class);
                     assertThat(c.getBean("keepPrivacyFilter")).isNotNull();
                 });
     }
+    @Test void repairUsesRecallSwitchAlone() {
+        for (boolean recall : new boolean[]{true,false}) {
+            new WebApplicationContextRunner().withUserConfiguration(KeepConfiguration.class)
+                    .withPropertyValues("app.device.enabled=false","app.recall.enabled=" + recall)
+                    .withBean(JdbcTemplate.class,()->mock(JdbcTemplate.class))
+                    .withBean(java.time.Clock.class,java.time.Clock::systemUTC)
+                    .withBean(KeepRepository.class,()->mock(KeepRepository.class))
+                    .withBean(PlatformTransactionManager.class,()->mock(PlatformTransactionManager.class))
+                    .withBean(AssetRepository.class,()->mock(AssetRepository.class))
+                    .withBean(RecallVisibility.class,()->mock(RecallVisibility.class))
+                    .withBean(RecallScopeResolver.class,()->mock(RecallScopeResolver.class))
+                    .withBean(RecallEmbedder.class,()->mock(RecallEmbedder.class))
+                    .withBean(RecallConfiguration.Enabled.RecallIndexStore.class,
+                            ()->new RecallConfiguration.Enabled.RecallIndexStore(mock(com.zaxxer.hikari.HikariDataSource.class)))
+                    .run(c -> {
+                        assertThat(c).doesNotHaveBean(KeepService.class);
+                        if (recall) assertThat(c).hasSingleBean(KeepRepairJob.class).hasSingleBean(KeepCleaner.class);
+                        else assertThat(c).doesNotHaveBean(KeepRepairJob.class).doesNotHaveBean(KeepCleaner.class);
+                    });
+        }
+    }
+
     @Test void enabledWithoutRecallFailsStartup() {
         new WebApplicationContextRunner().withUserConfiguration(DeviceConfiguration.class)
                 .withPropertyValues("app.device.enabled=true","app.recall.enabled=false")

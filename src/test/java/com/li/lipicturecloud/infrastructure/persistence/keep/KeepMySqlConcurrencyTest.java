@@ -399,6 +399,131 @@ class KeepMySqlConcurrencyTest {
         assertThat(stale).hasSize(used()).contains(initial);
     }
 
+    // Limit this job to our own keys. Other tests share the isolated schema.
+    KeepRepository repairRows() {
+        var scoped = mock(KeepRepository.class, org.mockito.AdditionalAnswers.delegatesTo(rows));
+        doReturn(List.of()).when(scoped).withoutAsset(anyInt());
+        doAnswer(i -> rows.find(user,asset).stream().filter(k -> k.id()>i.<Long>getArgument(0)).toList())
+                .when(scoped).page(anyLong(),anyInt());
+        return scoped;
+    }
+
+    boolean repair(KeepRepository scoped, KeepIndex target, RecallEmbedder model) {
+        var store = new JdbcKeepRepairStore(db);
+        try (var job = new KeepRepairJob(scoped,queue,store,target,model,manager,clock,50,Duration.ZERO)) {
+            return job.runOnce();
+        }
+    }
+
+    void assertKeepLocked(long id) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> db.queryForObject(
+                "SELECT id FROM asset_keep WHERE id=? FOR UPDATE NOWAIT", Long.class,id)))
+                .isInstanceOfSatisfying(DataAccessException.class, e ->
+                        assertThat(((SQLException)e.getMostSpecificCause()).getErrorCode()).isEqualTo(3572));
+    }
+
+    @ParameterizedTest @CsvSource({"false,true","false,false","true,true","true,false"})
+    void sweepVsFirstKeepOrEdit(boolean edit,boolean commit) throws Exception {
+        seed("cloud");
+        long oldRev = edit ? put(who,0) : 0;
+        var written = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var locking = new CountDownLatch(1);
+        var key = new AtomicReference<KeepRow>();
+        doAnswer(i -> {
+            var n = i.callRealMethod();
+            key.set(new KeepRow(i.getArgument(0),i.getArgument(1)));
+            written.countDown();
+            await(resume);
+            if (!commit) throw new IllegalStateException();
+            return n;
+        }).when(index).add(anyLong(),anyLong(),anyLong(),any(),any());
+        var scoped = repairRows();
+        doAnswer(i -> { locking.countDown(); return rows.lockRev(i.getArgument(0)); })
+                .when(scoped).lockRev(anyLong());
+        var target = spy(pg);
+        doAnswer(i -> {
+            assertThat(pg.existing(List.of(key.get()))).containsExactly(key.get());
+            return List.of(key.get());
+        }).when(target).pageOlderThan(isNull(),eq(500),eq(Duration.ZERO));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var pending = pool.submit(() -> status(() -> {
+                if (edit) service.editNote(who,asset,"updated",oldRev);
+                else put(who,0);
+            }));
+            Future<Boolean> sweep;
+            try {
+                await(written);
+                assertKeepLocked(key.get().keepId());
+                sweep = pool.submit(() -> repair(scoped,target,unused -> {throw new AssertionError();}));
+                await(locking);
+                assertThatThrownBy(() -> sweep.get(200,TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+            } finally { resume.countDown(); }
+            assertThat(pending.get()).isEqualTo(commit ? 200 : 503);
+            assertThat(sweep.get()).isTrue();
+        }
+        assertThat(pg.existing(List.of(key.get())).contains(key.get())).isEqualTo(commit);
+        if (commit || edit) {
+            checkCurrent();
+            var k = rows.find(user,asset).orElseThrow();
+            assertThat(k.rev()).isEqualTo(commit ? key.get().rev() : oldRev);
+            assertThat(k.note()).isEqualTo(edit && commit ? "updated" : null);
+        } else assertThat(rows.find(user,asset)).isEmpty();
+    }
+
+    @ParameterizedTest @CsvSource({"true,true","true,false","false,true","false,false"})
+    void rebuildVsDeleteOrEdit(boolean delete,boolean repairFirst) throws Exception {
+        seed("cloud");
+        long rev = put(who,0);
+        var k = rows.find(user,asset).orElseThrow();
+        assertThat(pg.remove(k.id(),rev)).isOne();
+        var scoped = repairRows();
+        var target = spy(pg);
+        doReturn(List.of()).when(target).pageOlderThan(any(),anyInt(),any());
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        RecallEmbedder model = input -> {
+            if (!repairFirst) { entered.countDown(); await(resume); }
+            float[] vec = new float[1024]; vec[0]=1;
+            return List.of(vec);
+        };
+        doAnswer(i -> { entered.countDown(); await(resume); return i.callRealMethod(); })
+                .when(target).add(anyLong(),anyLong(),anyLong(),any(),any());
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var rebuilding = pool.submit(() -> repair(scoped,target,model));
+            Future<?> change;
+            try {
+                await(entered);
+                if (repairFirst) assertKeepLocked(k.id());
+                change = pool.submit(() -> {
+                    started.countDown();
+                    if (delete) service.unkeep(who,asset,rev);
+                    else service.editNote(who,asset,"updated",rev);
+                });
+                await(started);
+                if (repairFirst) {
+                    assertThatThrownBy(() -> change.get(200,TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                } else change.get(10,TimeUnit.SECONDS);
+            } finally { resume.countDown(); }
+            assertThat(rebuilding.get()).isTrue();
+            change.get();
+        }
+        verify(target,times(repairFirst ? 1 : 0)).add(anyLong(),anyLong(),anyLong(),any(),any());
+        var old = new KeepRow(k.id(),rev);
+        assertThat(queue.due(now.plusSeconds(1),500)).contains(old);
+        doReturn(List.of(old)).when(queue).due(any(),eq(500));
+        try (var cleaner = new KeepCleaner(scoped,queue,pg,manager,clock)) {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(cleaner,"runOnce");
+        }
+        assertThat(indexed()).isEqualTo(delete ? 0 : 1);
+        if (delete) assertThat(rows.find(user,asset)).isEmpty();
+        else {
+            checkCurrent();
+            assertThat(rows.find(user,asset).orElseThrow().note()).isEqualTo("updated");
+        }
+    }
+
     @Test void replaceBetweenReads() throws Exception { changeDuringLookup("replace"); }
     @Test void editBetweenReads() throws Exception { changeDuringLookup("edit"); }
     @Test void revokeBetweenReads() throws Exception { changeDuringLookup("revoke"); }
