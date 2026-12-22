@@ -165,11 +165,28 @@ public class MybatisAssetRepository implements AssetRepository {
         assets.ensureCloud(candidate, ownerUserId, spaceId, pictureId, capturedAt, now);
         long id = assets.selectOne(new QueryWrapper<AssetEntity>().select("id")
                 .eq("pictureId", pictureId).last("FOR UPDATE")).getId();
-        List<Long> removed = id == candidate ? List.of() : deleteSegments(id);
+        return resetCloud(id, id == candidate, spaceId, ownerUserId, capturedAt, width, height, now);
+    }
+
+    @Override
+    @Transactional
+    public void resetCloudIfPresent(long pictureId, long spaceId, long ownerUserId, Instant capturedAt,
+                                    Integer width, Integer height) {
+        var existing = assets.selectOne(new QueryWrapper<AssetEntity>().select("id")
+                .eq("pictureId", pictureId).eq("origin", "CLOUD").eq("kind", "IMAGE").last("FOR UPDATE"));
+        if (existing != null) {
+            resetCloud(existing.getId(), false, spaceId, ownerUserId, capturedAt, width, height, clock.instant());
+        }
+    }
+
+    private CloudUpsert resetCloud(long id, boolean created, long spaceId, long ownerUserId, Instant capturedAt,
+                                   Integer width, Integer height, Instant now) {
+        if (!created) contentGone(() -> List.of(id));
+        List<Long> removed = created ? List.of() : deleteSegments(id);
         assets.update(null, transition("PENDING").eq("id", id).set("attempts", 0).set("failCode", null)
                 .set("ownerUserId", ownerUserId).set("spaceId", spaceId).set("capturedAt", Date.from(capturedAt))
                 .set("width", width).set("height", height).set("nextAttemptAt", Date.from(now)));
-        return new CloudUpsert(id, id == candidate, removed);
+        return new CloudUpsert(id, created, removed);
     }
 
     @Override

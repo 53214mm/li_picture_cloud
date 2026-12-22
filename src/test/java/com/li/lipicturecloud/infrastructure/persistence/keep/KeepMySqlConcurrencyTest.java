@@ -341,6 +341,64 @@ class KeepMySqlConcurrencyTest {
         assertThat(indexed()).isEqualTo(used());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void actualReplacementAndLateKeep(boolean writeLocked) throws Exception {
+        seed("cloud");
+        long initial = put(who, 0);
+        var before = rows.find(user, asset).orElseThrow();
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        beans.addBean("cascade", new KeepCascade(rows, queue, beans.getBeanProvider(KeepCleaner.class)));
+        var cloud = new MybatisAssetRepository(session.getMapper(AssetMapper.class),
+                session.getMapper(AssetSegmentMapper.class), new ObjectMapper(), clock,
+                beans.getBeanProvider(com.li.lipicturecloud.domain.recall.AssetContentListener.class));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        if (writeLocked) {
+            doAnswer(i -> { entered.countDown(); await(release); return i.callRealMethod(); })
+                    .when(index).add(anyLong(), anyLong(), anyLong(), any(), any());
+        } else {
+            embedding = () -> { entered.countDown(); await(release); };
+        }
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var pending = pool.submit(() -> status(() -> put(who, initial)));
+            Future<?> replacement;
+            var started = new CountDownLatch(1);
+            try {
+                await(entered);
+                replacement = pool.submit(() -> {
+                    if (writeLocked) {
+                        assertThatThrownBy(() -> tx.executeWithoutResult(s -> db.queryForObject(
+                                "SELECT id FROM asset WHERE id=? FOR UPDATE NOWAIT", Long.class, asset)))
+                                .isInstanceOfSatisfying(DataAccessException.class, e ->
+                                        assertThat(((SQLException)e.getMostSpecificCause()).getErrorCode()).isEqualTo(3572));
+                    }
+                    started.countDown();
+                    tx.executeWithoutResult(s -> {
+                        var change = cloud.upsertCloudPending(asset, user, user, now, 80, 60);
+                        assertThat(change.assetId()).isEqualTo(asset);
+                        assertThat(change.removedSegmentIds()).containsExactly(asset);
+                    });
+                });
+                await(started);
+                if (writeLocked) {
+                    assertThatThrownBy(() -> replacement.get(250, TimeUnit.MILLISECONDS))
+                            .isInstanceOf(TimeoutException.class);
+                } else {
+                    replacement.get(10, TimeUnit.SECONDS);
+                }
+            } finally { release.countDown(); }
+            assertThat(pending.get(10, TimeUnit.SECONDS)).isEqualTo(writeLocked ? 200 : 404);
+            replacement.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(rows.find(user, asset)).isEmpty();
+        assertThat(assets.findById(asset).orElseThrow().status().name()).isEqualTo("PENDING");
+        assertThat(assets.findSegment(asset, 1)).isEmpty();
+        assertThat(used()).isEqualTo(writeLocked ? 2 : 1);
+        assertThat(indexed()).isEqualTo(used());
+        var stale = db.queryForList("SELECT rev FROM keep_cleanup WHERE keepId=?", Long.class, before.id());
+        assertThat(stale).hasSize(used()).contains(initial);
+    }
+
     @Test void replaceBetweenReads() throws Exception { changeDuringLookup("replace"); }
     @Test void editBetweenReads() throws Exception { changeDuringLookup("edit"); }
     @Test void revokeBetweenReads() throws Exception { changeDuringLookup("revoke"); }

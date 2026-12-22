@@ -18,6 +18,10 @@ public interface AssetRepository {
                                    Integer width, Integer height);
     record CloudUpsert(long assetId, boolean created, List<Long> removedSegmentIds) { }
 
+    /** 找回关闭时，换图只使已经登记的素材失效，不补登记。 */
+    void resetCloudIfPresent(long pictureId, long spaceId, long ownerUserId, Instant capturedAt,
+                             Integer width, Integer height);
+
     /** 条件更新领取：PENDING 且到期才成功，写入 token、attempts+1、leaseUntil。 */
     boolean claim(long id, String token, Instant now, Instant lease);
 
