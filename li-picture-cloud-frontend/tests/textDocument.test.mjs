@@ -88,7 +88,7 @@ const source = path => readFile(new URL(`../src/${path}`, import.meta.url), 'utf
 test('文档列表显示失败原因，重试仍只给有编辑权限的人', async () => {
   const panel = await source('components/space/SpaceDocumentPanel.vue')
   assert.match(panel, /doc\.failReason/)
-  assert.match(panel, /doc\.recallStatus==='FAILED' && can\('picture:edit'\)/)
+  assert.match(panel, /doc\.recallStatus === 'FAILED' && can\('picture:edit'\)/)
 })
 
 test('阅读链接拒绝空值、重复参数、非十进制整数以及没有跨界的负偏移', () => {

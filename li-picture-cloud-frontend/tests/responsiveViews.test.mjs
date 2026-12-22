@@ -19,9 +19,11 @@ test('public views define phone layouts', () => {
     assert.match(read(`src/${file}`), /@media \(max-width: 767px\)/, file)
   }
   assert.match(read('src/components/PictureList.vue'), /@media \(hover: none\)/)
-  assert.match(read('src/components/PictureList.vue'), /role="link"/)
-  assert.match(read('src/components/PictureList.vue'), /@keydown\.enter\.self="goDetail\(pic\.id\)"/)
-  assert.match(read('src/components/PictureList.vue'), /@keydown\.space\.self\.prevent="goDetail\(pic\.id\)"/)
+  // RouterLink 的原生链接处理 Enter。保留旧空格快捷键，编辑等按钮在链接外，实键在 C1 复验。
+  const card = read('src/components/PictureList.vue').match(/<RouterLink\b[^>]*class="picture-link"[\s\S]*?<\/RouterLink>/)?.[0]
+  assert.match(card, /:to="'\/picture\/' \+ pic\.id"/)
+  assert.match(card, /@keydown\.space\.self\.prevent="\$event\.currentTarget\.click\(\)"/)
+  assert.doesNotMatch(card, /@keydown\.enter|<button|<input|<slot/)
   assert.match(read('src/views/GalleryView.vue'), /grid-template-columns:\s*1fr/)
 })
 

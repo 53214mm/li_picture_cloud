@@ -14,6 +14,7 @@ const snapshot = (page, info, name) => page.screenshot({ path: info.outputPath(n
 async function respond(route, key, ok) {
   if (key === 'GET /api/companion/me') return ok({ companion: null })
   if (key === 'GET /api/space/get/vo') return ok(room)
+  if (key === 'GET /api/workspace/summary') return ok({ complete: false, spaces: [] })
   if (key === 'POST /api/spaceUser/permissions') return ok(['picture:view', 'picture:upload'])
   if (key === 'POST /api/picture/list/page/vo/cache') return ok({ records: [], total: 0 })
   return false

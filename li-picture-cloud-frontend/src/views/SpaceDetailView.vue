@@ -1,353 +1,570 @@
 <template>
-  <div class="space-detail-page">
+  <div ref="root" class="space-detail-page">
     <div class="container">
-      <!-- 加载中 -->
-      <div v-if="loading" class="loading" role="status">正在加载空间…</div>
-      <div v-if="spaceError" class="form-error" role="alert">
-        <p>{{ spaceError }}</p>
-        <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadSpace">重新加载空间</button>
-        <router-link to="/spaces" class="btn btn-outline btn-sm">返回空间列表</router-link>
+      <div class="crumb">
+        <RouterLink ref="backLink" to="/space/my"><SpaceIcon name="back" />返回我的空间</RouterLink>
+        <RouterLink v-if="space" to="/recall">绫页找回<SpaceIcon name="search" /></RouterLink>
       </div>
-
-      <!-- 空间不存在 -->
-      <div v-if="!loading && !spaceError && !space" class="empty-state">
-        <p>未找到空间信息</p>
-        <router-link to="/spaces" class="btn btn-outline">返回空间列表</router-link>
+      <div v-if="loading" class="read-state" role="status">正在加载空间…</div>
+      <div v-else-if="spaceError || permissionError" class="read-state" role="alert">
+        <p><span v-if="outcome?.status === 'saved'">文件已存入。</span><span v-else-if="outcome?.status === 'unknown'">上传结果尚未确认，请核对列表。</span>{{ permissionError || spaceError }}</p>
+        <button ref="retryAccess" class="btn btn-outline" @click="loadSpace(outcome?.tab ? outcome : null)">{{ permissionError ? '重新加载空间权限' : '重新加载空间' }}</button>
       </div>
+      <div v-else-if="!space" class="read-state">未找到空间信息</div>
 
       <template v-if="space">
-        <!-- 空间信息头 -->
-        <div class="space-header">
-          <div class="space-top">
-            <div>
-              <div class="title-row">
-                <h1>{{ space.spaceName }}</h1>
-                <span class="badge" :class="'level-' + space.spaceLevel">
-                  {{ spaceLevelText(space.spaceLevel) }}
-                </span>
-                <span class="badge type">{{ spaceTypeText(space.spaceType) }}</span>
-                <span v-if="currentRole" class="badge role">{{ spaceRoleText(currentRole) }}</span>
-              </div>
-              <p class="space-meta" v-if="space.user">
-                创建者：{{ space.user.userName }} · {{ formatDate(space.createTime) }}
-              </p>
-            </div>
-            <div class="header-actions">
-              <button v-if="materialTab === 'pictures' && canUploadPictures" class="btn btn-primary btn-sm" @click="showUpload = !showUpload">
-                {{ showUpload ? '取消上传' : '+ 上传图片' }}
-              </button>
-              <button v-if="materialTab === 'pictures' && canEditPictures" class="btn btn-outline btn-sm" @click="toggleBatchMode">
-                {{ batchMode ? '退出批量' : '批量管理' }}
-              </button>
-              <button v-if="canManageMembers" class="btn btn-outline btn-sm" @click="showMembers = true">成员管理</button>
-              <router-link to="/spaces" class="btn btn-outline btn-sm">返回列表</router-link>
+        <header class="space-header">
+          <SpaceFolder :icon="folder" />
+          <div class="space-info">
+            <p class="identity">
+              <SpaceIcon :name="folder" />{{ identity.group }}<span>{{ identity.role }}</span>
+            </p>
+            <h1 :title="space.spaceName">{{ space.spaceName }}</h1>
+            <div class="usage">
+              <span>素材数量 {{ usage(space.totalCount) }} / {{ usage(space.maxCount) }}</span>
+              <span>{{ usage(space.totalSize, true) }} / {{ usage(space.maxSize, true) }}</span>
+              <span v-if="space.spaceLevel != null">{{ spaceLevelText(space.spaceLevel) }}</span>
+              <span v-if="space.user?.userName" class="creator">创建者 {{ space.user.userName }} {{ formatDate(space.createTime) }}</span>
             </div>
           </div>
+          <button v-if="canManageMembers" class="btn btn-outline" :disabled="uploadPanel?.busy" @click="showMembers = true">
+            <SpaceIcon name="team" />成员管理
+          </button>
+        </header>
 
-          <!-- 用量进度条 -->
-          <div class="space-meter">
-            <div class="meter-item">
-              <div class="meter-label">
-                <span>素材数量</span>
-                <span>{{ space.totalCount }} / {{ space.maxCount }}</span>
-              </div>
-              <div class="meter-bar">
-                <div class="meter-fill count-fill" :style="{ width: countPercent + '%' }"></div>
-              </div>
-            </div>
-            <div class="meter-item">
-              <div class="meter-label">
-                <span>存储容量</span>
-                <span>{{ formatSize(space.totalSize) }} / {{ formatSize(space.maxSize) }}</span>
-              </div>
-              <div class="meter-bar">
-                <div class="meter-fill size-fill" :style="{ width: sizePercent + '%' }"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 上传面板 -->
-        <div v-if="permissionError" class="permission-error" role="alert">
-          <p>{{ permissionError }}</p>
-          <button type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="loadSpace">重新加载空间权限</button>
-        </div>
-        <div v-if="canViewPictures" class="upload-tabs" aria-label="素材类型">
-          <button :class="{active:materialTab==='pictures'}" :aria-pressed="materialTab==='pictures'" @click="materialTab='pictures'">图片</button>
-          <button :class="{active:materialTab==='documents'}" :aria-pressed="materialTab==='documents'" @click="materialTab='documents'">文档</button>
-        </div>
-        <SpaceDocumentPanel v-if="materialTab==='documents' && canViewPictures" :key="spaceId"
-                            :space-id="spaceId" :permissions="permissions" @changed="loadSpace" @access-denied="refreshDocumentAccess" />
-        <template v-if="materialTab==='pictures'">
-        <div v-if="showUpload && canUploadPictures" class="upload-panel">
-          <div class="upload-tabs">
-            <button
-              :class="{ active: uploadMode === 'file' }"
-              @click="uploadMode = 'file'"
-            >📁 文件上传</button>
-            <button
-              :class="{ active: uploadMode === 'url' }"
-              @click="uploadMode = 'url'"
-            >🔗 URL 上传</button>
-          </div>
-
-          <!-- 文件模式 -->
-          <div v-if="uploadMode === 'file'" class="upload-drop-zone" @click="fileInput?.click()">
-            <input ref="fileInput" type="file" accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.jpe,.jfif,.png,.webp" hidden @change="onFileChange" />
-            <template v-if="uploadFile">
-              <img :src="uploadPreview" class="preview-img" />
-              <span>{{ uploadFile.name }}</span>
-              <button class="btn btn-outline btn-sm" @click.stop="openFileEditor">编辑</button>
-              <button class="btn btn-outline btn-sm" @click.stop="clearFile">重新选择</button>
-            </template>
-            <template v-else>
-              <span class="drop-icon">📁</span>
-              <p>点击选择文件</p>
-            </template>
-          </div>
-
-          <!-- URL 模式 -->
-          <div v-if="uploadMode === 'url'" class="url-row">
-            <input v-model="urlInput" class="input" placeholder="https://example.com/image.jpg" />
-          </div>
-
-          <!-- 名称 + 提交 -->
-          <div class="upload-form-row">
-            <input v-model="uploadName" class="input" placeholder="图片名称（可选）" style="max-width: 240px;" />
-            <button
-              class="btn btn-primary"
-              :disabled="!uploadReady || uploading"
-              @click="handleUpload"
-            >
-              {{ uploading ? '上传中…' : '上传到空间' }}
+        <div class="materials-bar">
+          <div class="tabs" role="group" aria-label="素材类型">
+            <button v-for="(label, tab) in tabs" :key="tab" :aria-pressed="activeTab === tab"
+                    :aria-label="label" :disabled="sending" @click="selectTab(tab)">
+              {{ label }}<span v-if="counts[tab] != null">{{ counts[tab] }}</span>
             </button>
           </div>
-          <div v-if="uploadError" class="form-error">{{ uploadError }}</div>
-          <div v-if="uploadSuccess" class="form-success">上传成功！</div>
+          <div class="material-actions">
+            <button v-if="pictureTab && canEditPictures && !firstEmpty" class="btn btn-outline" @click="toggleBatchMode">
+              {{ batchMode ? '退出批量' : '批量管理' }}
+            </button>
+            <button v-if="canUpload && !uploadKind && !firstEmpty" :data-upload="pictureTab ? 'picture' : 'document'" class="btn btn-primary" @click="openUpload(pictureTab ? 'picture' : 'document')">
+              <SpaceIcon :name="pictureTab ? 'picture' : 'document'" />{{ pictureTab ? '上传图片' : '上传文档' }}
+            </button>
+          </div>
         </div>
 
-        <!-- 批量操作工具栏 -->
-        <div v-if="batchMode && selectedIds.length" class="batch-toolbar">
-          <span class="batch-count">已选 {{ selectedIds.length }} 张</span>
-          <input v-model="batchForm.category" class="input" placeholder="分类" style="max-width:120px" />
-          <input v-model="batchForm.tagsStr" class="input" placeholder="标签（逗号分隔）" style="max-width:200px" />
-          <input v-model="batchForm.nameRule" class="input" placeholder="命名规则（图片{序号}）" style="max-width:200px" />
-          <button class="btn btn-primary btn-sm" :disabled="batchSaving" @click="handleBatchEdit">{{ batchSaving ? '正在应用…' : '应用' }}</button>
-          <button class="btn btn-outline btn-sm" @click="selectedIds = []">取消选择</button>
-          <span v-if="batchError" class="batch-error">{{ batchError }}</span>
-        </div>
-
-        <!-- 全选按钮（批量模式） -->
-        <div v-if="batchMode && pictures.length" style="margin-bottom:0.75rem">
-          <label style="font-size:0.875rem;cursor:pointer;user-select:none;">
-            <input type="checkbox" :checked="allSelected" @change="toggleAll" style="margin-right:0.375rem" />
-            全选当前页
-          </label>
-        </div>
-
-        <!-- 图片列表（复用组件） -->
-        <p v-if="canViewPictures && requestedPage !== currentPage && (picLoading || pictureError)" class="picture-page-status" role="status">
-          第 {{ requestedPage }} 页尚未加载，当前显示第 {{ currentPage }} 页。
+        <p v-if="roleUnconfirmed" class="notice" role="status">角色修改结果未确认，当前操作按重新读取的权限显示。</p>
+        <p v-if="identity.needsReview" class="notice" role="status">
+          暂时无法确认当前角色与操作权限，仅可查看原件。
+          <button class="btn btn-outline btn-sm" @click="loadSpace()">重新加载空间权限</button>
         </p>
-        <PictureList
-          v-if="canViewPictures"
-          :error="pictureError"
-          @retry="loadPictures"
-          :pictures="pictures"
-          :loading="picLoading"
-          :total="total"
-          :current="currentPage"
-          :page-size="12"
-          :category-list="categoryList"
-          :empty-text="canUploadPictures ? '空间暂无图片，点击上方按钮上传' : '空间暂无图片'"
-          :show-actions="(canEditPictures || canDeletePictures) && !batchMode"
-          :selectable="batchMode"
-          :selected-ids="selectedIds"
-          @search="onSearch"
-          @filter-change="onFilterChange"
-          @page-change="onPageChange"
-          @toggle-select="toggleSelect"
-        >
-          <template #toolbar-actions>
-            <span v-if="canEditPictures || canDeletePictures" class="hint-text">鼠标悬停图片查看快捷操作</span>
+        <p v-else-if="!canUpload && !canEditPictures" class="notice">可以查看原件。需要添加素材或处理整理失败时，请联系空间管理员或编辑者。</p>
+        <div v-if="outcome" ref="receipt" class="notice" role="status" tabindex="-1">
+          <strong v-if="outcome.status === 'refused'">{{ tabs[outcome.tab] }}上传失败，{{ outcome.reason }}。请回到{{ tabs[outcome.tab] }}分区重新选择后再上传。</strong>
+          <template v-else>
+            <strong v-if="outcome.status === 'saved'">已存入「{{ space.spaceName }}」。</strong>
+            <strong v-else>上传结果尚未确认，请核对「{{ space.spaceName }}」的{{ tabs[outcome.tab] }}列表，避免重复上传。</strong>
+            <span v-if="outcome.status === 'saved'">原件可以打开，能否找回请看{{ tabs[outcome.tab] }}列表中的整理状态。</span>
+            <span v-if="originalFailed">{{ tabs[outcome.tab] }}列表暂时无法核实。</span>
+            <span v-if="summaryNote">{{ summaryNote }}</span>
+            <button v-if="outcome.status === 'unknown' || activeTab !== outcome.tab || summaryFailed" class="btn btn-outline btn-sm" @click="verifyUpload">重新核对</button>
           </template>
-          <template #actions="{ picture }">
-            <button v-if="canEditPictures" class="action-btn" @click.stop="openEditDialog(picture)" title="编辑">
-              <span class="action-icon">✏️</span>
-            </button>
-            <button class="action-btn share" @click.stop="openShare(picture)" title="分享">
-              <span class="action-icon">🔗</span>
-            </button>
-            <button v-if="canDeletePictures" class="action-btn danger" @click.stop="handleDeletePic(picture)" title="删除">
-              <span class="action-icon">🗑️</span>
-            </button>
-          </template>
-        </PictureList>
+        </div>
+        <SpaceUploadPanel v-if="uploadKind && canUpload" ref="uploadPanel" :key="uploadKind" :space="space" :kind="uploadKind" :permissions="permissions"
+                          @cancel="cancelUpload" @sending="sending = $event" @access-denied="loseAccess" @settled="loadSpace(uploadReceipt($event))" />
+
+        <section v-if="firstEmpty && !uploadKind" class="empty-start">
+          <SpaceFolder :icon="folder" />
+          <h2>上传第一份素材</h2>
+          <p>文件会存入「{{ space.spaceName }}」。{{ visibility }}。</p>
+          <div class="start-actions">
+            <button class="btn btn-primary" data-upload="picture" @click="openUpload('picture')"><SpaceIcon name="picture" />上传图片</button>
+            <button class="btn btn-outline" data-upload="pdf" @click="openUpload('pdf')"><SpaceIcon name="document" />上传 PDF</button>
+            <button class="btn btn-outline" data-upload="document" @click="openUpload('document')">上传其他文档</button>
+          </div>
+        </section>
+
+        <SpaceDocumentPanel v-if="!pictureTab" :hidden="firstEmpty" :key="spaceId"
+                            :space-id="spaceId" :permissions="permissions" @count="documentCount"
+                            @changed="refreshUsage" @access-denied="loseAccess" />
+
+        <template v-else>
+          <div v-if="batchMode && selectedIds.length" class="batch-toolbar">
+            <span>已选 {{ selectedIds.length }} 张</span>
+            <input v-model="batchForm.category" class="input" placeholder="分类" aria-label="分类" />
+            <input v-model="batchForm.tagsStr" class="input" placeholder="标签（逗号分隔）" aria-label="标签（逗号分隔）" />
+            <input v-model="batchForm.nameRule" class="input" placeholder="命名规则（图片{序号}）" aria-label="命名规则（图片{序号}）" />
+            <button class="btn btn-primary btn-sm" :disabled="batchSaving" @click="handleBatchEdit">{{ batchSaving ? '正在应用…' : '应用' }}</button>
+            <button class="btn btn-outline btn-sm" @click="selectedIds = []">取消选择</button>
+            <span v-if="batchError" role="alert">{{ batchError }}</span>
+          </div>
+          <label v-if="batchMode && pictures.length" class="select-all">
+            <input type="checkbox" :checked="allSelected" @change="toggleAll" />全选当前页
+          </label>
+          <p v-if="requestedPage !== currentPage && (picLoading || pictureError)" role="status">
+            第 {{ requestedPage }} 页尚未加载，当前显示第 {{ currentPage }} 页。
+          </p>
+          <p v-if="pollMessage" class="notice" role="status">
+            {{ pollMessage }}
+            <button class="btn btn-outline btn-sm" @click="loadPictures()">刷新整理状态</button>
+          </p>
+          <PictureList
+            :hidden="firstEmpty" :error="pictureError" @retry="loadPictures()" :pictures="pictures" :loading="picLoading"
+            :total="total" :current="currentPage" :page-size="12" :category-list="categoryList" :filtered="filtered"
+            :empty-text="filtered ? '没有符合筛选条件的图片' : '空间暂无图片'"
+            :show-actions="(canEditPictures || canDeletePictures) && !batchMode"
+            :can-retry="canEditPictures" :selectable="batchMode" :selected-ids="selectedIds"
+            @search="onSearch" @filter-change="onFilterChange" @page-change="onPageChange" @toggle-select="toggleSelect"
+            @refreshed="loadPictures()" @access-denied="loseAccess"
+          >
+            <template #actions="{ picture }">
+              <button v-if="canEditPictures" class="action-btn" @click="openEditDialog(picture)" title="编辑" :aria-label="'编辑 ' + picture.name">
+                <SpaceIcon name="edit" />
+              </button>
+              <button class="action-btn share" @click="openShare(picture)" title="分享" :aria-label="'分享 ' + picture.name">
+                <SpaceIcon name="share" />
+              </button>
+              <button v-if="canDeletePictures" :disabled="showShare" class="action-btn danger" @click="handleDeletePic(picture)" title="删除" :aria-label="'删除 ' + picture.name">
+                <SpaceIcon name="delete" />
+              </button>
+            </template>
+          </PictureList>
         </template>
       </template>
     </div>
 
-    <!-- 分享弹窗 -->
-    <ShareModal
-      v-if="sharePic?.id != null"
-      :visible="showShare"
-      :picture-id="sharePic?.id"
-      :title="sharePic?.name"
-      :image-url="sharePic?.url"
-      :thumbnail-url="sharePic?.thumbnailUrl"
-      @close="showShare = false"
-    />
+    <SpaceMediaDialog v-if="sharePic?.id != null" :open="showShare" label="分享图片" @close="showShare = false">
+      <ShareModal embedded :visible="showShare" :picture-id="sharePic.id"
+                  :title="sharePic.name" :image-url="sharePic.url" :thumbnail-url="sharePic.thumbnailUrl"
+                  @close="showShare = false" />
+    </SpaceMediaDialog>
+    <SpaceMemberPanel v-if="showMembers && canManageMembers" :space-id="spaceId" :creator-id="space.userId"
+                      :current-user-id="userStore.currentUser?.id" :can-manage="canManageMembers"
+                      @close="showMembers = false" @change-own-role="changeOwnRole" @access-denied="loseAccess" />
 
-    <!-- 图片编辑弹窗 -->
-    <ImageEditModal
-      :visible="showFileEditor"
-      :image-src="uploadPreview"
-      @close="showFileEditor = false"
-      @save="onFileEditSave"
-    />
-
-    <SpaceMemberPanel
-      v-if="showMembers && canManageMembers"
-      :space-id="spaceId"
-      :creator-id="space.userId"
-      :current-user-id="userStore.currentUser?.id"
-      :can-manage="canManageMembers"
-      @close="showMembers = false"
-    />
-
-    <!-- 编辑图片弹窗 -->
-    <div v-if="showEditDialog" class="modal-overlay" @click.self="showEditDialog = false">
-      <div class="modal-card">
-        <h2>编辑图片</h2>
-        <div class="field">
-          <label>名称</label>
-          <input v-model="editForm.name" class="input" maxlength="128" />
-        </div>
-        <div class="field">
-          <label>简介</label>
-          <textarea v-model="editForm.introduction" class="input" rows="3" maxlength="800"></textarea>
-        </div>
-        <div class="field">
-          <label>分类</label>
-          <select v-model="editForm.category" class="input">
-            <option value="">无</option>
-            <option v-for="c in categoryList" :key="c" :value="c">{{ c }}</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>标签（逗号分隔）</label>
-          <input
-            v-model="editForm.tagsStr"
-            class="input"
-            placeholder="风景, 城市, 夜景"
-          />
-        </div>
-        <div v-if="editError" class="form-error">{{ editError }}</div>
-        <div class="form-actions">
-          <button class="btn btn-outline" @click="showEditDialog = false">取消</button>
-          <button class="btn btn-primary" @click="handleEditSave">保存</button>
-        </div>
+    <dialog v-if="showEditDialog" ref="editDialog" class="modal-card" aria-labelledby="edit-picture-title" @cancel.prevent="closeEditor">
+      <h2 id="edit-picture-title">编辑图片</h2>
+      <label>名称<input v-model="editForm.name" class="input" maxlength="128" /></label>
+      <label>简介<textarea v-model="editForm.introduction" class="input" rows="3" maxlength="800"></textarea></label>
+      <label>分类
+        <select v-model="editForm.category" class="input">
+          <option value="">无</option>
+          <option v-for="c in categoryList" :key="c" :value="c">{{ c }}</option>
+        </select>
+      </label>
+      <label>标签（逗号分隔）<input v-model="editForm.tagsStr" class="input" /></label>
+      <p v-if="editError" role="alert">{{ editError }}</p>
+      <div class="form-actions">
+        <button class="btn btn-outline" @click="closeEditor">取消</button>
+        <button class="btn btn-primary" :disabled="editSaving" @click="handleEditSave">保存</button>
       </div>
-    </div>
+    </dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { getSpaceVOById } from '@/api/space'
-import { RECALL_POLL_MS, nextRecallPoll } from '@/utils/recallStatus'
+import { editSpaceUser, getMySpacePermissions, listMyTeamSpaces } from '@/api/spaceUser'
+import { getWorkspaceSummary } from '@/api/workspace'
+import { listDocuments } from '@/api/document'
 import { listPictureVOByPage, editPicture, deletePicture, getPictureTagCategory, editPictureByBatch } from '@/api/picture'
-import { uploadPicture } from '@/api/picture'
-import request from '@/api/request'
 import PictureList from '@/components/PictureList.vue'
 import ShareModal from '@/components/ShareModal.vue'
-import ImageEditModal from '@/components/ImageEditModal.vue'
+import SpaceMediaDialog from '@/components/space/SpaceMediaDialog.vue'
 import SpaceDocumentPanel from '@/components/space/SpaceDocumentPanel.vue'
+import SpaceUploadPanel from '@/components/space/SpaceUploadPanel.vue'
 import SpaceMemberPanel from '@/components/space/SpaceMemberPanel.vue'
-import { getMySpacePermissions, listMyTeamSpaces } from '@/api/spaceUser'
-import { SPACE_ROLE, SPACE_TYPE, spaceLevelText, spaceRoleText, spaceTypeText, formatSize, formatDate } from '@/constants/space'
-import { hasPermission } from '@/utils/spaceAccess'
+import SpaceFolder from '@/components/space/SpaceFolder.vue'
+import SpaceIcon from '@/components/space/SpaceIcon.vue'
+import { SPACE_TYPE, spaceLevelText, formatSize, formatDate } from '@/constants/space'
+import { hasPermission, normalizePermissions } from '@/utils/spaceAccess'
 import { exactEntityId } from '@/utils/entityId'
+import { isAccessDenied, spaceUnavailable, materialTab, readUsage, spaceIdentity, spaceAudience } from '@/utils/spaceMaterial'
+import { createSpacePolling } from '@/utils/spacePolling'
 
 const route = useRoute()
+const router = useRouter()
 const userStore = useUserStore()
-
-// 空间 ID 是 Snowflake 长整型，必须保持 String 避免 JS 精度丢失
-const spaceId = computed(() => exactEntityId(route.params.id))
+const spaceId = computed(() => route.name === 'space-detail' ? exactEntityId(route.params.id) : null)
 const actorId = computed(() => exactEntityId(userStore.currentUser?.id))
-let viewGeneration = 0
-let spaceReadGeneration = 0
-let pictureReadGeneration = 0
-let pictureTimer = null
-let pictureDeadline = 0
+const tabs = { pictures: '图片', documents: '文档' }
+const activeTab = ref(materialTab(route.query?.tab))
+const pictureTab = computed(() => activeTab.value === 'pictures')
+const space = ref(null), loading = ref(true), spaceError = ref(''), permissionError = ref('')
+const permissions = ref([]), identity = ref(null), showMembers = ref(false)
+const changingOwnRole = ref(false), roleUnconfirmed = ref(false)
+const can = key => computed(() => hasPermission(permissions.value, key))
+const canUpload = can('picture:upload')
+const canEditPictures = can('picture:edit')
+const canDeletePictures = can('picture:delete')
+const canManageMembers = can('spaceUser:manage')
+const privateSpace = computed(() => space.value?.spaceType === SPACE_TYPE.PRIVATE)
+const visibility = computed(() => spaceAudience(space.value.spaceType))
+const folder = computed(() => privateSpace.value ? 'lock' : exactEntityId(space.value.userId) === actorId.value ? 'crown' : 'team')
 
-function stopPicturePolling() {
-  clearTimeout(pictureTimer)
-  pictureTimer = null
-  pictureDeadline = 0
-}
-let disposed = false
-const ownsView = generation => !disposed && generation === viewGeneration
-
-// 空间信息
-const materialTab = ref('pictures')
-const space = ref(null)
-const loading = ref(true)
-const spaceError = ref('')
-const permissions = ref([])
-const permissionError = ref('')
-const currentRole = ref('')
-const showMembers = ref(false)
-const canViewPictures = computed(() => hasPermission(permissions.value, 'picture:view'))
-const canUploadPictures = computed(() => hasPermission(permissions.value, 'picture:upload'))
-const canEditPictures = computed(() => hasPermission(permissions.value, 'picture:edit'))
-const canDeletePictures = computed(() => hasPermission(permissions.value, 'picture:delete'))
-const canManageMembers = computed(() => hasPermission(permissions.value, 'spaceUser:manage'))
-
-// 图片列表
-const pictures = ref([])
-const picLoading = ref(false)
-const pictureError = ref('')
-const total = ref(0)
-const currentPage = ref(1)
-const requestedPage = ref(1)
-const categoryList = ref([])
-const searchText = ref('')
-const currentCategory = ref('')
-const currentFormat = ref('')
-const currentSort = ref('descend')
-
-// 上传
-const showUpload = ref(false)
-const uploadMode = ref('file')
-const fileInput = ref(null)
-const uploadFile = ref(null)
-const uploadPreview = ref('')
-const urlInput = ref('')
-const uploadName = ref('')
-const uploading = ref(false)
-const uploadError = ref('')
-const uploadSuccess = ref(false)
-const showFileEditor = ref(false)
-
-const uploadReady = computed(() => {
-  if (uploadMode.value === 'file') return !!uploadFile.value
-  return !!urlInput.value.trim()
+const root = ref(null), uploadPanel = ref(null)
+const backLink = ref(null), retryAccess = ref(null)
+const uploadKind = ref(''), sending = ref(false), receipt = ref(null)
+const outcome = shallowRef(null), originalFailed = ref(false)
+const counts = reactive({ pictures: null, documents: null })
+const summary = ref(null), summaryFailed = ref(false)
+const pictures = ref([]), categoryList = ref([]), total = ref(0)
+const currentPage = ref(1), requestedPage = ref(1)
+const picLoading = ref(false), pictureError = ref(''), pollMessage = ref('')
+const searchText = ref(''), currentCategory = ref(''), currentFormat = ref(''), currentSort = ref('descend')
+const filtered = computed(() => Boolean(searchText.value || currentCategory.value || currentFormat.value))
+const firstEmpty = computed(() => canUpload.value && !outcome.value && !filtered.value &&
+  counts[activeTab.value] === 0 && !counts.pictures && !counts.documents && readUsage(summary.value?.originals) === 0)
+const summaryNote = computed(() => {
+  if (summaryFailed.value) return '整理汇总暂时无法核实。'
+  const count = readUsage(summary.value?.originals)
+  return count != null ? '本空间有 ' + count + ' 项原件。' : ''
 })
 
-// 编辑
-const showEditDialog = ref(false)
-const showShare = ref(false)
-const sharePic = ref(null)
-
-// 批量管理
-const batchMode = ref(false)
-const selectedIds = ref([])
-const batchError = ref('')
-const batchSaving = ref(false)
+const editDialog = ref(null), editSaving = ref(false)
+const showEditDialog = ref(false), showShare = ref(false), sharePic = ref(null)
+const editError = ref('')
+const editForm = reactive({ id: null, name: '', introduction: '', category: '', tagsStr: '' })
+const batchMode = ref(false), selectedIds = ref([]), batchError = ref(''), batchSaving = ref(false)
 const batchForm = reactive({ category: '', tagsStr: '', nameRule: '' })
+
+let viewGeneration = 0, pictureRead = 0, usageRead = 0
+let summaryRequested = false
+const ownsView = generation => generation === viewGeneration
+const polling = createSpacePolling(() => loadPictures(true), () => {
+  pollMessage.value = '自动刷新已暂停，图片仍可查看。'
+})
+
+function usage(value, bytes = false) {
+  const count = readUsage(value)
+  return count == null ? '待确认' : bytes ? formatSize(count) : count
+}
+
+function resetMaterials() {
+  const mediaWasOpen = showShare.value || uploadPanel.value?.editing
+  uploadPanel.value?.discard()
+  polling.stop()
+  pictureRead++
+  pictures.value = []
+  total.value = 0
+  currentPage.value = requestedPage.value = 1
+  searchText.value = currentCategory.value = currentFormat.value = ''
+  currentSort.value = 'descend'
+  pictureError.value = pollMessage.value = ''
+  picLoading.value = false
+  selectedIds.value = []
+  batchMode.value = batchSaving.value = false
+  batchError.value = batchForm.category = batchForm.tagsStr = batchForm.nameRule = ''
+  uploadKind.value = ''
+  originalFailed.value = false
+  sending.value = showShare.value = showMembers.value = false
+  sharePic.value = null
+  closeEditor()
+  Object.assign(editForm, { id: null, name: '', introduction: '', category: '', tagsStr: '' })
+  // 等旧弹窗退出且新页面已挂载后，再把焦点交给仍然适用的入口。
+  if (mediaWasOpen) {
+    const generation = viewGeneration
+    nextTick(() => {
+      if (!ownsView(generation) || route.name !== 'space-detail') return
+      const destination = retryAccess.value || backLink.value?.$el
+      destination?.focus()
+    })
+  }
+}
+
+function clearView() {
+  viewGeneration++
+  resetMaterials()
+  outcome.value = null
+  space.value = identity.value = summary.value = null
+  changingOwnRole.value = roleUnconfirmed.value = false
+  summaryRequested = summaryFailed.value = false
+  counts.pictures = counts.documents = null
+  permissions.value = categoryList.value = []
+  permissionError.value = spaceError.value = ''
+}
+
+function loseAccess() {
+  // 本次上传有回执后再失权，只保留不含空间或文件信息的结果。
+  const status = outcome.value?.status
+  clearView()
+  if (status === 'saved' || status === 'unknown') outcome.value = { status }
+  loading.value = false
+  permissionError.value = '空间或权限已变化，请重新核对后再操作。'
+}
+
+onMounted(() => loadSpace())
+watch([spaceId, () => userStore.currentUser, actorId, () => userStore.currentUser?.userRole], () => {
+  if (route.name !== 'space-detail' || !userStore.currentUser) return clearView()
+  activeTab.value = materialTab(route.query?.tab)
+  loadSpace()
+}, { flush: 'sync' })
+// 同一空间的历史导航等当前写入结算后再切分区，避免卸载仍在等回执的面板。
+// 发送前换分区仍同步丢弃旧选择。换空间、换号和离页由上面的监听立即清空。
+function followTab() {
+  if (route.name !== 'space-detail' || !spaceId.value || changingOwnRole.value || sending.value) return
+  switchTab(materialTab(route.query?.tab))
+}
+watch(() => route.query?.tab, followTab, { flush: 'sync' })
+watch([changingOwnRole, sending], followTab)
+onBeforeUnmount(() => {
+  viewGeneration++
+  uploadPanel.value?.discard()
+  polling.stop()
+  // 路由过渡可能短暂保留旧节点，立即撤下原件和筛选控件。
+  if (root.value) root.value.hidden = true
+})
+
+async function changeOwnRole(change) {
+  if (!showMembers.value || !canManageMembers.value || changingOwnRole.value) return
+  changingOwnRole.value = true
+  const generation = viewGeneration
+  try {
+    await editSpaceUser(change)
+  } catch (error) {
+    if (!ownsView(generation)) return
+    if (spaceUnavailable(error)) return loseAccess()
+    // 即使没有拿到明确回执，原管理员权限也可能已失效。
+    loadSpace()
+    roleUnconfirmed.value = true
+    return
+  }
+  if (ownsView(generation)) loadSpace()
+}
+
+// 发送期间面板仍属于原分区。每次回执独立保存，不能用后退后的地址推断上传类别。
+function uploadReceipt(status, reason) {
+  return { status, reason, tab: uploadKind.value === 'picture' ? 'pictures' : 'documents',
+    spaceId: spaceId.value, session: userStore.currentUser }
+}
+
+function verifyUpload() {
+  const upload = outcome.value
+  if (!upload?.tab || loading.value || upload.session !== userStore.currentUser || upload.spaceId !== spaceId.value) return
+  // 用户主动核对才切回原分区。直接走核权后的加载，避免切区先读一次旧权限下的列表。
+  if (activeTab.value !== upload.tab) {
+    activeTab.value = upload.tab
+    router.replace({ query: { ...route.query, tab: upload.tab }, hash: route.hash })
+  }
+  return loadSpace(upload)
+}
+
+async function loadSpace(upload = null) {
+  clearView()
+  outcome.value = upload
+  const generation = viewGeneration
+  const id = spaceId.value
+  loading.value = true
+  try {
+    if (!id || !actorId.value) throw new Error('空间或账号 ID 无效，请返回我的空间重新进入。')
+    const result = await getSpaceVOById(id)
+    if (!ownsView(generation) || !result) return
+    if (exactEntityId(result.id) !== id || !exactEntityId(result.userId) ||
+        ![SPACE_TYPE.PRIVATE, SPACE_TYPE.TEAM].includes(result.spaceType)) return loseAccess()
+    let granted
+    try {
+      granted = await getMySpacePermissions(id)
+    } catch (error) {
+      if (!ownsView(generation)) return
+      if (isAccessDenied(error)) return loseAccess()
+      permissionError.value = error.message || '空间权限加载失败，请重新加载。'
+      return
+    }
+    if (!ownsView(generation)) return
+    if (!hasPermission(granted, 'picture:view')) return loseAccess()
+
+    let memberships = []
+    if (result.spaceType === SPACE_TYPE.TEAM && exactEntityId(result.userId) !== actorId.value) {
+      try {
+        const rows = await listMyTeamSpaces()
+        if (Array.isArray(rows)) memberships = rows
+      } catch (error) {
+        if (ownsView(generation) && isAccessDenied(error)) return loseAccess()
+      }
+      if (!ownsView(generation)) return
+    }
+    identity.value = spaceIdentity(result, userStore.currentUser, memberships, granted)
+    // 私有空间没有受邀查看者。换号后即使读到旧许可，也不能沿用前一账号的可见范围。
+    if (result.spaceType === SPACE_TYPE.PRIVATE && identity.value.needsReview) return loseAccess()
+    permissions.value = identity.value.needsReview ? ['picture:view'] : normalizePermissions(granted)
+    space.value = result
+    if (pictureTab.value) startPictures()
+    if (upload) {
+      if (upload.tab !== activeTab.value) readOriginalList(upload, generation)
+      readSummary()
+      nextTick(() => {
+        if (ownsView(generation) && outcome.value === upload) receipt.value?.focus?.()
+      })
+    }
+  } catch (error) {
+    if (!ownsView(generation)) return
+    if (isAccessDenied(error)) return loseAccess()
+    spaceError.value = error.message || '空间加载失败，请重新加载。'
+  } finally {
+    if (ownsView(generation)) loading.value = false
+  }
+}
+
+// 当前分区由原有列表组件读取。跨区时另核对原列表首页，仅回填计数，不混入当前分区。
+async function readOriginalList(upload, generation) {
+  const current = () => ownsView(generation) && outcome.value === upload
+  const { tab, spaceId: id } = upload
+  try {
+    const result = tab === 'pictures'
+      ? await listPictureVOByPage({ current: 1, pageSize: 12, spaceId: id, sortField: 'createTime', sortOrder: 'descend' })
+      : await listDocuments(id, 1, 20)
+    if (!current()) return
+    if (!Array.isArray(result?.records) || readUsage(result.total) == null) {
+      originalFailed.value = true
+      return
+    }
+    if (result.records.some(row => row.spaceId != null && exactEntityId(row.spaceId) !== id)) return loseAccess()
+    counts[tab] = readUsage(result.total)
+  } catch (error) {
+    if (!current()) return
+    if (spaceUnavailable(error)) return loseAccess()
+    originalFailed.value = true
+  }
+}
+
+function switchTab(tab) {
+  if (tab === activeTab.value) return
+  const reason = uploadPanel.value?.refusal
+  if (reason) outcome.value = uploadReceipt('refused', reason)
+  activeTab.value = tab
+  if (!space.value) return
+  viewGeneration++
+  summaryRequested = !!summary.value
+  summaryFailed.value = false
+  resetMaterials()
+  counts[tab] = null
+  if (pictureTab.value) startPictures()
+}
+
+function selectTab(tab) {
+  if (sending.value || tab === activeTab.value) return
+  switchTab(tab)
+  router.replace({ query: { ...route.query, tab }, hash: route.hash })
+}
+
+function openUpload(kind) {
+  if (!canUpload.value || sending.value) return
+  selectTab(kind === 'picture' ? 'pictures' : 'documents')
+  uploadKind.value = kind
+  if (outcome.value && !summary.value) summaryRequested = false
+  outcome.value = null
+}
+
+async function cancelUpload() {
+  const kind = uploadKind.value
+  uploadKind.value = ''
+  await nextTick()
+  const trigger = root.value?.querySelector?.('[data-upload="' + kind + '"]')
+  trigger?.focus()
+}
+
+async function readSummary() {
+  if (summaryRequested || !space.value) return
+  const generation = viewGeneration
+  // 旧回执的汇总不得覆盖下一笔核权。普通空态查询仍以当前视图为准。
+  const upload = outcome.value
+  const current = () => ownsView(generation) && (!upload || outcome.value === upload)
+  summaryRequested = true
+  try {
+    const data = await getWorkspaceSummary()
+    if (!current()) return
+    const rows = data?.spaces?.filter(row => exactEntityId(row.spaceId) === spaceId.value)
+    // 完整汇总排除了该空间或拒绝写入时，不能沿用先前的许可。平台管理员可能正查看个人范围以外的空间。
+    if (data?.complete !== true || !Array.isArray(rows)) {
+      summaryFailed.value = true
+      return
+    }
+    const own = exactEntityId(space.value.userId) === actorId.value
+    if (!rows.length && !own && userStore.currentUser?.userRole === 'admin') {
+      summaryFailed.value = true
+      return
+    }
+    if (rows.length !== 1 || rows[0].group !== (own ? 'owned' : 'joined') ||
+        (canUpload.value && rows[0].canUpload !== true)) return loseAccess()
+    summary.value = rows[0]
+  } catch (error) {
+    if (!current()) return
+    if (isAccessDenied(error)) return loseAccess()
+    summaryFailed.value = true
+  }
+}
+
+function documentCount(count) {
+  counts.documents = count
+  if (count === 0 && canUpload.value) readSummary()
+}
+
+function startPictures() {
+  const generation = viewGeneration
+  getPictureTagCategory().then(meta => {
+    if (ownsView(generation)) categoryList.value = meta.categoryList || []
+  }).catch(() => {})
+  loadPictures()
+}
+
+async function loadPictures(silent = false) {
+  if (!space.value || !pictureTab.value) return
+  const generation = viewGeneration
+  const read = ++pictureRead
+  const active = () => ownsView(generation) && read === pictureRead
+  const page = requestedPage.value
+  if (!silent) {
+    polling.stop()
+    picLoading.value = true
+    pictureError.value = pollMessage.value = ''
+  }
+  try {
+    const res = await listPictureVOByPage({
+      current: page, pageSize: 12, spaceId: spaceId.value,
+      searchText: searchText.value || undefined,
+      category: currentCategory.value || undefined,
+      picFormat: currentFormat.value || undefined,
+      sortField: 'createTime', sortOrder: currentSort.value
+    })
+    if (!active()) return
+    if (!Array.isArray(res?.records) || readUsage(res.total) == null) throw new Error('无法确认图片列表，请重新加载。')
+    if (res.records.some(pic => pic.spaceId != null && exactEntityId(pic.spaceId) !== spaceId.value)) return loseAccess()
+    pictures.value = res.records
+    total.value = readUsage(res.total)
+    currentPage.value = page
+    pollMessage.value = ''
+    if (!filtered.value) {
+      counts.pictures = total.value
+      if (!total.value && canUpload.value) readSummary()
+    }
+  } catch (error) {
+    if (!active()) return
+    if (spaceUnavailable(error)) return loseAccess()
+    if (silent) pollMessage.value = '图片状态暂时未更新。'
+    else pictureError.value = error.message || '图片加载失败，请重新加载。'
+  } finally {
+    if (active()) {
+      picLoading.value = false
+      if (!pictureError.value) polling.update(pictures.value)
+    }
+  }
+}
+
+async function refreshUsage() {
+  const generation = viewGeneration
+  const read = ++usageRead
+  const active = () => ownsView(generation) && read === usageRead
+  try {
+    const result = await getSpaceVOById(spaceId.value)
+    if (!active()) return
+    if (exactEntityId(result?.id) !== spaceId.value || result.spaceType !== space.value.spaceType ||
+        exactEntityId(result.userId) !== exactEntityId(space.value.userId)) return loseAccess()
+    space.value = result
+  } catch (error) {
+    if (!active()) return
+    if (spaceUnavailable(error)) return loseAccess()
+    space.value = { ...space.value, totalCount: null, totalSize: null }
+  }
+}
 
 function toggleBatchMode() {
   batchMode.value = !batchMode.value
@@ -405,273 +622,24 @@ async function handleBatchEdit() {
     batchForm.nameRule = ''
     loadPictures()
   } catch (e) {
-    if (ownsView(generation)) batchError.value = e.message || '批量编辑失败'
+    if (!ownsView(generation)) return
+    if (isAccessDenied(e)) return loseAccess()
+    batchError.value = e.message || '批量编辑失败'
   } finally {
     if (ownsView(generation)) batchSaving.value = false
   }
 }
-const editError = ref('')
-const editForm = reactive({ id: null, name: '', introduction: '', category: '', tagsStr: '' })
 
-const countPercent = computed(() => {
-  if (!space.value) return 0
-  return space.value.maxCount ? Math.min(100, Math.round((space.value.totalCount / space.value.maxCount) * 100)) : 0
-})
-const sizePercent = computed(() => {
-  if (!space.value) return 0
-  return space.value.maxSize ? Math.min(100, Math.round((space.value.totalSize / space.value.maxSize) * 100)) : 0
-})
-
-onMounted(() => {
-  const generation = viewGeneration
-  getPictureTagCategory().then(meta => {
-    if (ownsView(generation)) categoryList.value = meta.categoryList || []
-  }).catch(() => {})
-  loadSpace()
-})
-
-watch([spaceId, actorId], () => {
-  stopPicturePolling()
-  viewGeneration += 1
-  spaceReadGeneration += 1
-  pictureReadGeneration += 1
-  space.value = null
-  permissions.value = []
-  currentRole.value = ''
-  pictures.value = []
-  total.value = 0
-  currentPage.value = 1
-  requestedPage.value = 1
-  searchText.value = ''
-  currentCategory.value = ''
-  currentFormat.value = ''
-  currentSort.value = 'descend'
-  pictureError.value = ''
-  picLoading.value = false
-  selectedIds.value = []
-  batchMode.value = false
-  batchSaving.value = false
-  batchError.value = ''
-  showUpload.value = false
-  showMembers.value = false
-  showShare.value = false
-  showEditDialog.value = false
-  uploading.value = false
-  uploadError.value = ''
-  uploadSuccess.value = false
-  uploadMode.value = 'file'
-  urlInput.value = ''
-  uploadName.value = ''
-  batchForm.category = ''
-  batchForm.tagsStr = ''
-  batchForm.nameRule = ''
-  Object.assign(editForm, { id: null, name: '', introduction: '', category: '', tagsStr: '' })
-  editError.value = ''
-  sharePic.value = null
-  clearFile()
-  loadSpace()
-}, { flush: 'sync' })
-
-onBeforeUnmount(() => {
-  stopPicturePolling()
-  disposed = true
-  viewGeneration += 1
-  spaceReadGeneration += 1
-  pictureReadGeneration += 1
-})
-
-function refreshDocumentAccess() {
-  materialTab.value = 'pictures'
-  loadSpace()
-}
-
-async function loadSpace() {
-  stopPicturePolling()
-  const generation = viewGeneration
-  const read = ++spaceReadGeneration
-  pictureReadGeneration += 1
-  picLoading.value = false
-  const id = spaceId.value
-  loading.value = true
-  spaceError.value = ''
-  permissionError.value = ''
-  permissions.value = []
-  currentRole.value = ''
-  const active = () => ownsView(generation) && read === spaceReadGeneration
-  try {
-    if (!id || !actorId.value) throw new Error('空间或账号 ID 无效，请返回空间列表重新进入。')
-    const result = await getSpaceVOById(id)
-    if (!active()) return
-    space.value = result || null
-    if (!space.value) {
-      pictures.value = []
-      total.value = 0
-      return
-    }
-    try {
-      const granted = await getMySpacePermissions(id)
-      if (!active()) return
-      permissions.value = granted || []
-    } catch (error) {
-      if (!active()) return
-      permissionError.value = error.message || '空间权限加载失败，请重新加载。'
-      pictures.value = []
-      total.value = 0
-      selectedIds.value = []
-      return
-    }
-    if (canViewPictures.value) loadPictures()
-    else {
-      pictures.value = []
-      total.value = 0
-      selectedIds.value = []
-    }
-    if (space.value.spaceType === SPACE_TYPE.TEAM) {
-      if (String(space.value.userId) === actorId.value) currentRole.value = SPACE_ROLE.ADMIN
-      else {
-        try {
-          const memberships = await listMyTeamSpaces()
-          if (active()) currentRole.value = memberships.find(item => String(item.spaceId) === id)?.spaceRole || ''
-        } catch (error) {
-          if (active()) permissionError.value = error.message || '空间成员身份加载失败，请重新加载。'
-        }
-      }
-    }
-  } catch (error) {
-    if (active()) spaceError.value = error.message || '空间加载失败，请重新加载。'
-  } finally {
-    if (active()) loading.value = false
-  }
-}
-
-async function loadPictures(options) {
-  const silent = options?.silent === true
-  if (!silent) stopPicturePolling()
-  if (!canViewPictures.value || !spaceId.value || !actorId.value) return
-  const generation = viewGeneration
-  const read = ++pictureReadGeneration
-  const active = () => ownsView(generation) && read === pictureReadGeneration
-  const page = requestedPage.value
-  if (!silent) {
-    picLoading.value = true
-    pictureError.value = ''
-  }
-  try {
-    const res = await listPictureVOByPage({
-      current: page,
-      pageSize: 12,
-      spaceId: spaceId.value,
-      searchText: searchText.value || undefined,
-      category: currentCategory.value || undefined,
-      picFormat: currentFormat.value || undefined,
-      sortField: 'createTime',
-      sortOrder: currentSort.value
-    })
-    if (!active()) return
-    pictures.value = res.records || []
-    total.value = res.total || 0
-    currentPage.value = page
-  } catch (error) {
-    if (!active()) return
-    if (!silent) pictureError.value = error.message || '图片加载失败，请重新加载。'
-    if (silent && ([40100, 40101, 40300].includes(error.code) || [401, 403].includes(error.status))) {
-      pictures.value = []
-      selectedIds.value = []
-      total.value = 0
-      loadSpace()
-    }
-  } finally {
-    if (active()) {
-      if (!silent) picLoading.value = false
-      // 短暂网络异常保留当前卡片，仍受同一轮截止时间限制。
-      const next = pictureError.value ? 0 : nextRecallPoll(pictures.value, pictureDeadline)
-      if (next > 0) {
-        pictureDeadline = next
-        pictureTimer = setTimeout(() => {
-          if (active() && Date.now() < next) loadPictures({ silent: true })
-        }, RECALL_POLL_MS)
-      } else stopPicturePolling()
-    }
-  }
-}
-
-// ===== 上传 =====
-function onFileChange(e) {
-  const f = e.target.files[0]
-  if (!f) return
-  const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
-  if (!allowed.includes(f.type)) { uploadError.value = '仅支持 JPG/PNG/WEBP 格式'; return }
-  if (f.size > 2 * 1024 * 1024) { uploadError.value = '文件不能超过 2MB'; return }
-  uploadError.value = ''
-  uploadFile.value = f
-  uploadPreview.value = URL.createObjectURL(f)
-}
-
-function clearFile() {
-  uploadFile.value = null
-  uploadPreview.value = ''
-  showFileEditor.value = false
-  if (fileInput.value) fileInput.value.value = ''
-}
-
-function openFileEditor() {
-  if (!uploadFile.value) return
-  showFileEditor.value = true
-}
-
-function onFileEditSave(blob) {
-  const newName = uploadFile.value.name.replace(/\.\w+$/, '') + '_edited.png'
-  uploadFile.value = new File([blob], newName, { type: 'image/png' })
-  uploadPreview.value = URL.createObjectURL(blob)
-  showFileEditor.value = false
-}
-
-async function handleUpload() {
-  if (uploading.value || !canUploadPictures.value || !spaceId.value) return
-  const generation = viewGeneration
-  const targetSpaceId = spaceId.value
-  uploadError.value = ''
-  uploadSuccess.value = false
-  uploading.value = true
-  try {
-    if (uploadMode.value === 'file') {
-      const fd = new FormData()
-      fd.append('file', uploadFile.value)
-      fd.append('spaceId', targetSpaceId)
-      if (uploadName.value.trim()) fd.append('picName', uploadName.value.trim())
-      await uploadPicture(fd)
-    } else {
-      await request.post('/picture/upload/url', {
-        fileUrl: urlInput.value.trim(),
-        picName: uploadName.value.trim() || undefined,
-        spaceId: targetSpaceId
-      })
-    }
-    if (!ownsView(generation)) return
-    uploadSuccess.value = true
-    clearFile()
-    urlInput.value = ''
-    uploadName.value = ''
-    setTimeout(() => { if (ownsView(generation)) uploadSuccess.value = false }, 3000)
-    loadPictures()
-    // 更新空间用量（重新加载空间信息）
-    const refreshed = await getSpaceVOById(targetSpaceId)
-    if (ownsView(generation)) space.value = refreshed
-  } catch (e) {
-    if (ownsView(generation)) uploadError.value = e.message || '上传失败'
-  } finally {
-    if (ownsView(generation)) uploading.value = false
-  }
-}
-
-// ===== 搜索筛选 =====
 function onSearch(text) {
-  searchText.value = text
+  selectedIds.value = []
+  searchText.value = text.trim()
   requestedPage.value = 1
   loadPictures()
 }
 
 function onFilterChange(filters) {
+  selectedIds.value = []
+  searchText.value = filters.searchText.trim()
   currentCategory.value = filters.category
   currentFormat.value = filters.picFormat
   currentSort.value = filters.sortOrder
@@ -682,10 +650,16 @@ function onFilterChange(filters) {
 function onPageChange(page) {
   requestedPage.value = page
   loadPictures()
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  window.scrollTo({ top: 0, behavior: 'instant' })
 }
 
 // ===== 编辑图片 =====
+function closeEditor() {
+  editDialog.value?.close?.()
+  editSaving.value = showEditDialog.value = false
+  editError.value = ''
+}
+
 function openEditDialog(pic) {
   editForm.id = pic.id
   editForm.name = pic.name || ''
@@ -694,10 +668,12 @@ function openEditDialog(pic) {
   editForm.tagsStr = (pic.tags || []).join(', ')
   editError.value = ''
   showEditDialog.value = true
+  nextTick(() => editDialog.value?.showModal?.())
 }
 
 async function handleEditSave() {
-  if (!canEditPictures.value) return
+  if (!canEditPictures.value || editSaving.value) return
+  editSaving.value = true
   const generation = viewGeneration
   editError.value = ''
   try {
@@ -712,10 +688,14 @@ async function handleEditSave() {
       tags
     })
     if (!ownsView(generation)) return
-    showEditDialog.value = false
+    closeEditor()
     loadPictures()
   } catch (e) {
-    if (ownsView(generation)) editError.value = e.message || '保存失败'
+    if (!ownsView(generation)) return
+    if (isAccessDenied(e)) return loseAccess()
+    editError.value = e.message || '保存失败'
+  } finally {
+    if (ownsView(generation)) editSaving.value = false
   }
 }
 
@@ -726,108 +706,89 @@ function openShare(pic) {
 }
 
 async function handleDeletePic(pic) {
-  if (!canDeletePictures.value || !spaceId.value) return
+  if (showShare.value || !canDeletePictures.value || !spaceId.value) return
   const generation = viewGeneration
-  const targetSpaceId = spaceId.value
   if (!confirm(`确定删除图片"${pic.name || '未命名'}"吗？`)) return
   try {
     await deletePicture(pic.id)
     if (!ownsView(generation)) return
+    if (pictures.value.length === 1 && currentPage.value > 1) requestedPage.value = currentPage.value - 1
     loadPictures()
-    // 更新空间用量
-    const refreshed = await getSpaceVOById(targetSpaceId)
-    if (ownsView(generation)) space.value = refreshed
+    refreshUsage()
   } catch (e) {
-    if (ownsView(generation)) alert(e.message || '删除失败')
+    if (!ownsView(generation)) return
+    if (isAccessDenied(e)) return loseAccess()
+    alert(e.message || '删除失败')
   }
 }
 </script>
 
 <style scoped>
-.space-detail-page { padding: 3rem 0 5rem; }
-.picture-page-status { margin-block: 1rem; color: var(--gray-600); }
-.loading { text-align: center; padding: 4rem 0; color: var(--gray-400); }
-.empty-state { text-align: center; padding: 5rem 0; color: var(--gray-400); }
-.empty-state p { margin-bottom: 1rem; font-size: 1.125rem; }
-
-/* 空间信息头 */
-.space-header { margin-bottom: 2rem; }
-.space-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
-.title-row { display: flex; align-items: center; gap: 0.75rem; }
-.title-row h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.04em; }
-.badge { padding: 0.2rem 0.75rem; font-size: 0.75rem; font-weight: 600; background: var(--black); color: var(--white); }
-.badge.level-1 { background: var(--blue); }
-.badge.level-2 { background: var(--red); }
-.space-meta { color: var(--gray-600); font-size: 0.875rem; margin-top: 0.25rem; }
-.header-actions { display: flex; gap: 0.5rem; }
-.btn-sm { padding: 0.5rem 1.25rem; font-size: 0.75rem; }
-
-/* 进度条 */
-.space-meter { display: flex; gap: 2rem; }
-.meter-item { flex: 1; display: flex; flex-direction: column; gap: 0.25rem; }
-.meter-label { display: flex; justify-content: space-between; font-size: 0.8125rem; font-weight: 500; }
-.meter-bar { height: 6px; background: var(--gray-100); border-radius: 3px; overflow: hidden; }
-.meter-fill { height: 100%; border-radius: 3px; transition: width 0.3s; }
-.count-fill { background: var(--blue); }
-.size-fill { background: var(--yellow); }
-
-/* 上传面板 */
-.upload-panel { border: 2px solid var(--black); padding: 1.5rem; margin-bottom: 2rem; background: var(--gray-100); }
-.upload-tabs { display: flex; border: 2px solid var(--black); margin-bottom: 1rem; }
-.upload-tabs button { flex: 1; padding: 0.5rem; font-size: 0.875rem; font-weight: 600; border: none; background: var(--white); cursor: pointer; }
-.upload-tabs button.active { background: var(--black); color: var(--white); }
-.upload-drop-zone { border: 2px dashed var(--gray-400); padding: 1.5rem; text-align: center; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
-.upload-drop-zone:hover { border-color: var(--black); background: var(--white); }
-.preview-img { max-height: 150px; object-fit: contain; }
-.drop-icon { font-size: 2rem; }
-.url-row { margin-bottom: 0.75rem; }
-.upload-form-row { display: flex; gap: 0.75rem; align-items: center; }
-.form-error { padding: 0.5rem 0.75rem; background: #FFF0EF; color: var(--red); font-size: 0.8125rem; font-weight: 500; margin-top: 0.5rem; }
-.form-success { padding: 0.5rem 0.75rem; background: #EFF9F0; color: #1A7A2E; font-size: 0.8125rem; font-weight: 500; margin-top: 0.5rem; }
-.hint-text { font-size: 0.8125rem; color: var(--gray-400); }
-
-/* 批量工具栏 */
-.batch-toolbar {
-  display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
-  padding: 0.75rem 1rem; border: 2px solid var(--black); background: var(--gray-100); margin-bottom: 1rem;
+.space-detail-page { padding-block: 24px 64px; }
+.space-detail-page .container { max-width: calc(1120px + var(--lp-gutter) * 2); }
+.crumb, .crumb a, .identity, .space-header, .usage, .materials-bar, .tabs, .material-actions, .start-actions,
+.space-detail-page .btn, .select-all, .batch-toolbar, .notice, .form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.crumb, .materials-bar { justify-content: space-between; }
+.crumb a { min-height: 38px; color: var(--lp-accent); font-weight: 500; font-size: .875rem; }
+.crumb a:hover { text-decoration: underline; }
+.crumb a:last-child:not(:first-child) { font-weight: 650; }
+.space-header { gap: 20px; margin: 20px 0 30px; }
+.space-info { min-width: 0; flex: 1 1 220px; }
+.identity, .usage { font-size: .8125rem; font-weight: 500; color: var(--lp-text-secondary); }
+.identity { color: var(--lp-accent); gap: 6px; }
+.identity .space-icon { width: 16px; height: 16px; }
+.identity span { margin-left: 4px; border-left: 1px solid var(--lp-border-strong); padding-left: 10px; color: var(--lp-text-secondary); }
+h1 { margin: 5px 0 8px; line-height: 1.35; font-size: clamp(1.5rem, 2.2vw, 2rem); font-weight: 700; overflow-wrap: anywhere; }
+.usage { gap: 4px 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage span + span { position: relative; }
+.usage span + span::before { content: ""; position: absolute; left: -8px; top: 50%; width: 3px; height: 3px; background: var(--lp-border-strong); border-radius: 50%; }
+.materials-bar { padding-bottom: 14px; border-bottom: 1px solid var(--lp-border); gap: 12px; }
+.tabs button { min-height: 42px; display: inline-flex; align-items: center; gap: 10px; padding: 8px 18px; border-radius: 10px; color: var(--lp-text-secondary); font-weight: 500; }
+.tabs button[aria-pressed=true] { color: var(--lp-accent-strong); background: #e2ebf3; font-weight: 650; }
+.tabs button:hover { background: var(--lp-accent-soft); }
+.tabs span { font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.material-actions:empty { display: none; }
+.notice { font-size: .875rem; color: var(--lp-text-secondary); overflow-wrap: anywhere; padding: 12px 16px; margin-top: 16px; border-radius: 10px; background: var(--lp-accent-soft); }
+.notice strong { color: var(--lp-accent-strong); }
+.read-state, .empty-start { margin: 22px auto; padding: 56px 20px; border: 1px solid var(--lp-border); background: var(--lp-surface); border-radius: 18px; text-align: center; overflow-wrap: anywhere; }
+.read-state, .start-actions { justify-content: center; }
+.empty-start .folder { margin: 0 auto; width: 92px; }
+.empty-start h2 { margin: 16px 0 10px; font-size: 1.3rem; }
+.empty-start p { color: var(--lp-text-secondary); }
+.start-actions { margin-top: 22px; gap: 12px; }
+.batch-toolbar { margin: 16px 0; border: 1px solid var(--lp-border); padding: 12px; border-radius: 12px; background: var(--lp-surface); }
+.batch-toolbar .input { width: 160px; flex-grow: 1; padding: 8px 12px; min-width: 0; }
+.select-all { min-height: 44px; cursor: pointer; }
+.action-btn { display: grid; place-items: center; width: 38px; height: 38px; color: var(--lp-accent-strong); border-radius: 10px; background: var(--lp-surface); border: 1px solid var(--lp-border); }
+.action-btn:hover { background: var(--lp-accent-soft); }
+.action-btn.danger { color: var(--lp-danger); }
+.action-btn.danger:hover { background: var(--lp-warning-soft); }
+.modal-card { inset: 0; margin: auto; padding: 24px; width: min(480px, 100% - 32px); max-height: calc(100dvh - 40px); color: var(--lp-text-primary); border: 0; border-radius: 16px; background: var(--lp-surface); overflow-y: auto; }
+.modal-card::backdrop { background: var(--lp-scrim); }
+.modal-card h2 { font-size: 1.25rem; }
+.modal-card label { display: grid; gap: 6px; margin-block: 12px; font-size: .875rem; }
+.modal-card .input { min-width: 0; padding: 10px; }
+.form-actions { justify-content: flex-end; margin-top: 16px; }
+@media (max-height: 810px) {
+  .space-detail-page { padding-top: 16px; }
+  .space-header { margin: 12px 0 20px; }
+  .empty-start { padding-block: 32px; }
 }
-.batch-count { font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
-.batch-error { font-size: 0.8125rem; color: var(--red); margin-left: 0.5rem; }
-
-/* 快捷操作按钮 */
-.action-btn {
-  width: 32px; height: 32px;
-  border: none; background: rgba(0,0,0,0.6); color: var(--white);
-  border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center;
-  font-size: 0.75rem; transition: background 0.2s;
-}
-.action-btn:hover { background: var(--blue); }
-.action-btn.danger:hover { background: var(--red); }
-.action-icon { font-size: 0.875rem; }
-
-/* 弹窗 */
-.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 200; }
-.modal-card { background: var(--white); border: 2px solid var(--black); padding: 2rem; width: 100%; max-width: 500px; display: flex; flex-direction: column; gap: 1rem; max-height: 90vh; overflow-y: auto; }
-.modal-card h2 { font-size: 1.5rem; font-weight: 700; }
-.field { display: flex; flex-direction: column; gap: 0.375rem; }
-.field label { font-size: 0.8125rem; font-weight: 600; }
-.form-actions { display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 0.5rem; }
-
 @media (max-width: 767px) {
-  .space-detail-page { padding-block: 2rem 3rem; }
-  .title-row { align-items: flex-start; flex-wrap: wrap; }
-  .title-row h1 { font-size: 1.75rem; overflow-wrap: anywhere; }
-  .header-actions { width: 100%; flex-wrap: wrap; }
-  .header-actions .btn { flex: 1 1 9rem; }
-  .space-meter, .upload-form-row { align-items: stretch; flex-direction: column; gap: 0.75rem; }
-  .upload-panel { padding: 1rem; }
-  .upload-form-row .input { max-width: none !important; }
-  .batch-toolbar { align-items: stretch; flex-direction: column; }
-  .batch-toolbar .input { max-width: none !important; }
-  .batch-error { margin-left: 0; }
+  .space-header { gap: 12px; }
+  .space-header .folder { width: 62px; }
+  .tabs button { padding-inline: 14px; min-height: 44px; }
   .action-btn { width: 44px; height: 44px; }
-  .modal-overlay { align-items: flex-end; }
-  .modal-card { max-height: 90dvh; padding: 1.5rem 1rem max(1rem, env(safe-area-inset-bottom)); border-inline: 0; border-bottom: 0; }
-  .form-actions .btn { flex: 1; }
+}
+@media (max-width: 600px) {
+  .space-detail-page { padding-block: 12px 40px; }
+  .space-header .folder { display: none; }
+  .space-header { margin: 12px 0 16px; }
+  .space-info { flex-basis: 100%; }
+  .material-actions { gap: 8px; }
+  .material-actions .btn { padding-inline: 12px; }
+  .empty-start { padding: 26px 14px; }
+  .start-actions { gap: 8px; }
+  .start-actions .btn { padding-inline: 12px; }
 }
 </style>

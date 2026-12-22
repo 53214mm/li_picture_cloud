@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="embedded">
     <div v-if="visible" class="modal-overlay" @click.self="handleCancel">
       <div class="modal-panel">
         <div class="modal-header">
@@ -40,6 +40,7 @@ import ImageEditor from './ImageEditor.vue'
 import { CollaborationClient } from '@/services/collaborationClient'
 
 const props = defineProps({
+  embedded: { type: Boolean, default: false },
   visible: { type: Boolean, default: false },
   imageSrc: { type: String, default: '' },
   pictureId: { type: [String, Number], default: null },

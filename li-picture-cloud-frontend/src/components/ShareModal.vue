@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="embedded">
     <div v-if="visible" class="share-overlay" @click.self="close">
       <div class="share-card">
         <div class="share-header">
@@ -52,6 +52,7 @@
 import { ref, computed } from 'vue'
 
 const props = defineProps({
+  embedded: { type: Boolean, default: false },
   visible: { type: Boolean, default: false },
   pictureId: { type: [String, Number], required: true },
   title: { type: String, default: '' },

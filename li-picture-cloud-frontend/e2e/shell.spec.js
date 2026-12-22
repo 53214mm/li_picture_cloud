@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { workspaceTests } from './workspace.js'
+import { spaceDetailTests } from './spaceDetail.js'
 
 // The deployed HTML references Google Fonts. Keep frontend-only tests offline.
 test.beforeEach(async ({ page, baseURL }) => {
@@ -423,7 +424,7 @@ async function monitor(page, baseURL, response) {
     const { origin, pathname: path, search } = url
     const method = req.method()
     const entry = { method, origin, path, search, type: req.resourceType() }
-    if (req.postData() && path !== '/api/user/login') entry.body = req.postData()
+    if (path !== '/api/user/login' && !req.headers()['content-type']?.startsWith('multipart/') && req.postData()) entry.body = req.postData()
     report.requests.push(entry)
     if (origin === baseURL) {
       if (method === 'GET' && req.isNavigationRequest() && !path.startsWith('/api/')) return route.fallback()
@@ -490,7 +491,7 @@ async function webFixture(page, baseURL, options = {}) {
       case 'GET /fixture/cloud.png': return file(png, 'image/png')
       case 'GET /fixture/broken.png': return file('broken', 'image/png')
       case 'GET /api/picture/get/vo': return ok(options.picture || { id: 501, name: cloud.fileName, url: cloud.thumbnailUrl, spaceId: null, reviewStatus: 1 })
-      case 'GET /api/picture/tag_category': return ok({ tagList: [], categoryList: [] })
+      case 'GET /api/picture/tag_category': return ok({ tagList: [], categoryList: options.categories || [] })
       case 'POST /api/recall/searches': return ok({ searchId: 's' + (++posts), view: 'one' })
       case 'GET /api/recall/searches/s1':
       case 'GET /api/recall/searches/s2':
@@ -511,6 +512,7 @@ async function webFixture(page, baseURL, options = {}) {
 
 const pdfUrl = '/document/901?page=4'
 test.describe('P2-B', () => workspaceTests(webFixture))
+test.describe('P2-C', () => spaceDetailTests(webFixture, fourPages, signIn))
 const startUrl = '/document/901/read?block=7&at=0&len=2'
 const splitUrl = '/document/901/read?block=8&at=-3&len=6'
 const relatedUrl = '/document/901/read?block=9'

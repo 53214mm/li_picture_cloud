@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
+import { Buffer, File } from 'node:buffer'
 import { readFile } from 'node:fs/promises'
 import { URL } from 'node:url'
 import { parse, compileScript } from '@vue/compiler-sfc'
@@ -17,11 +17,14 @@ const otherSpaceId = '9223372036854775805'
 const pictureId = '9223372036854775804'
 const otherPictureId = '9223372036854775803'
 const apiNames = [
-  'getSpaceVOById', 'getMySpacePermissions', 'listMyTeamSpaces',
+  'getSpaceVOById', 'addSpace', 'listSpaceLevel', 'getMySpacePermissions', 'listMyTeamSpaces',
+  'listSpaceUsers', 'editSpaceUser', 'addSpaceUser', 'deleteSpaceUser',
+  'listDocuments', 'deleteDocument', 'retryDocumentRecall',
   'listPictureVOByPage', 'getPictureTagCategory', 'editPictureByBatch',
-  'editPicture', 'deletePicture', 'uploadPicture', 'post', 'listCompanionFeedRuns', 'retryPictureRecall'
+  'editPicture', 'deletePicture', 'uploadPicture', 'post', 'getWorkspaceSummary', 'uploadDocument', 'listCompanionFeedRuns', 'retryPictureRecall'
 ]
-const writeNames = new Set(['editPictureByBatch', 'editPicture', 'deletePicture', 'uploadPicture', 'post'])
+const writeNames = new Set(['addSpace', 'editPictureByBatch', 'editPicture', 'deletePicture', 'uploadPicture', 'post', 'uploadDocument', 'retryPictureRecall',
+  'editSpaceUser', 'addSpaceUser', 'deleteSpaceUser', 'deleteDocument', 'retryDocumentRecall'])
 const viewPermissions = ['picture:view']
 const editPermissions = ['picture:view', 'picture:edit', 'picture:upload', 'picture:delete']
 const savedPicture = { id: pictureId, name: '保留的图片名称', url: '/saved-picture.webp' }
@@ -29,6 +32,7 @@ const savedSpace = {
   id: spaceId, spaceName: '原有空间名称', spaceType: 0, spaceLevel: 0,
   userId: '42', totalCount: 1, maxCount: 100, totalSize: 1200, maxSize: 100000
 }
+
 let sequence = 0
 
 // Vue's real text v-model checks these host classes when it changes a value.
@@ -57,10 +61,10 @@ async function compileFixture(path, overrides = {}, routeId = spaceId) {
     export const fixtureNumber = ${fixtureNumber};
     export const handlers = {};
     export const calls = [];
-    export const route = reactive({ params: { id: ${JSON.stringify(routeId)} } });
+    export const route = reactive({ name: 'space-detail', query: {}, params: { id: ${JSON.stringify(routeId)} } });
     export const router = { push: (...args) => calls.push({ name: 'push', args }),
       replace: async (...args) => calls.push({ name: 'replace', args }) };
-    export const userStore = reactive({ currentUser: { id: '42' }, isAdmin: true,
+    export const userStore = reactive({ currentUser: { id: '42' }, isLoggedIn: true, isAdmin: true,
       ensureCurrentUser: async () => ({ id: '42' }) });
     export const useRoute = () => route;
     export const useRouter = () => router;
@@ -76,9 +80,11 @@ async function compileFixture(path, overrides = {}, routeId = spaceId) {
   const boundary = await import(boundaryUrl)
   Object.assign(boundary.handlers, {
     getSpaceVOById: async id => ({ ...savedSpace, id }),
+    listSpaceLevel: async () => [],
     getMySpacePermissions: async () => viewPermissions,
     listMyTeamSpaces: async () => [],
     listPictureVOByPage: async () => ({ records: [], total: 0 }),
+    getWorkspaceSummary: async () => ({ complete: false, spaces: [] }),
     getPictureTagCategory: async () => ({ categoryList: ['风景', '建筑'] }),
     listCompanionFeedRuns: async () => ({ records: [], total: 0 }),
     ...overrides
@@ -105,11 +111,23 @@ async function compileFixture(path, overrides = {}, routeId = spaceId) {
       vue: import.meta.resolve('vue'),
       'vue-router': boundaryUrl,
       '@/components/ShareModal.vue': shareStubUrl,
+      '@/components/space/SpaceMediaDialog.vue': moduleUrl(`export default {
+        inheritAttrs: false, setup(_, { slots }) { return () => slots.default() }
+      }`),
+      '@/components/space/SpaceIcon.vue': stubUrl,
+      '@/components/space/SpaceFolder.vue': stubUrl,
       '@/components/ImageEditModal.vue': stubUrl,
       '@/components/space/SpaceDocumentPanel.vue': stubUrl,
       '@/components/space/SpaceMemberPanel.vue': stubUrl
     }
-    if (path === detailPath) aliases['@/components/PictureList.vue'] = await compile('components/PictureList.vue')
+    if (path === detailPath) {
+      aliases['@/components/PictureList.vue'] = await compile('components/PictureList.vue')
+      if (overrides.listSpaceUsers) aliases['@/components/space/SpaceMemberPanel.vue'] = await compile('components/space/SpaceMemberPanel.vue')
+      if (overrides.listDocuments) aliases['@/components/space/SpaceDocumentPanel.vue'] = await compile('components/space/SpaceDocumentPanel.vue')
+    }
+    if (descriptor.scriptSetup.content.includes('@/components/space/SpaceUploadPanel.vue')) {
+      aliases['@/components/space/SpaceUploadPanel.vue'] = await compile('components/space/SpaceUploadPanel.vue')
+    }
     const content = compileScript(descriptor, {
       id: `space-recovery-${fixtureNumber}`, inlineTemplate: true,
       // Keep static markup as ordinary nodes for this non-browser renderer.
@@ -131,6 +149,8 @@ function hostNode(tag, text = '') {
   const listeners = new Map()
   return {
     tag, tagName: tag.toUpperCase(), text, props: {}, children: [], parent: null,
+    showModal() { this.open = true },
+    close() { this.open = false },
     value: '', checked: false, selected: false, selectedIndex: -1,
     get textContent() {
       return this.tag === '#comment' ? '' : this.text + this.children.map(child => child.textContent).join('')
@@ -321,17 +341,18 @@ test('R14 a successful absent detail is distinct from failed or loading detail',
   assertNoWrites(fixture)
 })
 
-test('R14 permission failure preserves detail, denies picture reads and writes, and retries independently of empty state', async t => {
+test('C1 pending or failed permission hides detail, denies picture reads and writes, and retries independently of empty state', async t => {
   const permission = deferred()
   const fixture = await mount(t, detailPath, { getMySpacePermissions: () => permission.promise })
   await flush()
-  assert.match(text(fixture.root), /原有空间名称/)
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|素材数量|100000|1\.2 KB/)
   assert.equal(calls(fixture, 'listPictureVOByPage').length, 0)
   assert.equal(findButton(fixture.root, '批量管理'), undefined)
-  assert.equal(findButton(fixture.root, '+ 上传图片'), undefined)
+  assert.equal(findButton(fixture.root, '上传图片'), undefined)
   permission.reject(new Error('无法读取空间权限'))
   await flush()
-  assert.match(text(fixture.root), /原有空间名称.*无法读取空间权限/)
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|素材数量|1\.2 KB/)
+  assert.match(text(fixture.root), /无法读取空间权限/)
   assert.doesNotMatch(text(fixture.root), /未找到空间|不存在|空间暂无图片/)
   assert.equal(findButton(fixture.root, '重新加载空间'), undefined)
   assert.equal(calls(fixture, 'listPictureVOByPage').length, 0)
@@ -355,11 +376,12 @@ test('R14 permission failure preserves detail, denies picture reads and writes, 
 test('R14 granted permissions without picture:view do not fabricate an empty gallery or expose mutations', async t => {
   const fixture = await mount(t, detailPath, { getMySpacePermissions: async () => [] })
   await flush()
-  assert.match(text(fixture.root), /原有空间名称/)
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|素材数量|1\.2 KB/)
+  assert.match(text(fixture.root), /权限|无权/)
   assert.equal(calls(fixture, 'listPictureVOByPage').length, 0)
   assert.equal(findClass(fixture.root, 'picture-list'), undefined)
   assert.equal(findButton(fixture.root, '批量管理'), undefined)
-  assert.equal(findButton(fixture.root, '+ 上传图片'), undefined)
+  assert.equal(findButton(fixture.root, '上传图片'), undefined)
   assert.doesNotMatch(text(fixture.root), /空间暂无图片/)
   assertNoWrites(fixture)
 })
@@ -465,7 +487,7 @@ test('R14 a stale permission grant cannot authorize picture reads after route na
   assert.equal(calls(fixture, 'listPictureVOByPage').length, 0)
   assert.equal(findClass(fixture.root, 'picture-list'), undefined)
   assert.equal(findButton(fixture.root, '批量管理'), undefined)
-  assert.equal(findButton(fixture.root, '+ 上传图片'), undefined)
+  assert.equal(findButton(fixture.root, '上传图片'), undefined)
   assertNoWrites(fixture)
 })
 
@@ -705,13 +727,13 @@ test('R14 route and account changes clear upload, batch, edit and share drafts b
       const fixture = await mount(t, detailPath, {
         getMySpacePermissions: async () => editPermissions,
         listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 }),
-        post: async () => { throw new Error('旧上传错误') },
+        post: async () => { throw Object.assign(new Error('旧上传错误'), { code: 40000 }) },
         editPicture: async () => { throw new Error('旧编辑错误') },
         editPictureByBatch: async () => true
       })
       await flush()
-      await click(button(fixture.root, '+ 上传图片'))
-      await click(button(fixture.root, '🔗 URL 上传'))
+      await click(button(fixture.root, '上传图片'))
+      await click(button(fixture.root, 'URL 上传'))
       await fill(input(fixture.root, 'https://example.com/image.jpg'), 'https://example.com/old-private-draft.jpg')
       await fill(input(fixture.root, '图片名称（可选）'), '旧上传名称草稿')
       await click(button(fixture.root, '上传到空间'))
@@ -744,7 +766,8 @@ test('R14 route and account changes clear upload, batch, edit and share drafts b
       })
       fixture.handlers.editPicture = async () => true
       if (ownership === 'route') fixture.route.params.id = otherSpaceId
-      else fixture.userStore.currentUser = { id: '43' }
+      // 同一个私有空间，只有平台管理员可作为另一个账号重新打开编辑入口。
+      else fixture.userStore.currentUser = { id: '43', userRole: 'admin' }
       await flush()
       assert.equal(findClass(fixture.root, 'upload-panel'), undefined)
       assert.equal(findClass(fixture.root, 'batch-toolbar'), undefined)
@@ -759,11 +782,11 @@ test('R14 route and account changes clear upload, batch, edit and share drafts b
       assert.equal(share.props.imageUrl, '/new-owner.webp')
       assert.equal(share.props.thumbnailUrl, undefined)
       await click(button(fixture.root, '关闭分享'))
-      await click(button(fixture.root, '+ 上传图片'))
+      await click(button(fixture.root, '上传图片'))
       assert.ok(findClass(fixture.root, 'upload-drop-zone'), 'new ownership resets upload mode to file')
       assert.equal(findClass(fixture.root, 'url-row'), undefined)
       assert.equal(input(fixture.root, '图片名称（可选）').value, '')
-      await click(button(fixture.root, '🔗 URL 上传'))
+      await click(button(fixture.root, 'URL 上传'))
       assert.equal(input(fixture.root, 'https://example.com/image.jpg').value, '')
       assert.equal(button(fixture.root, '上传到空间').props.disabled, true)
       assert.equal(calls(fixture, 'post').length, 1, 'no old URL draft may upload under the new ownership')
@@ -791,6 +814,836 @@ test('R14 route and account changes clear upload, batch, edit and share drafts b
       assert.deepEqual(calls(fixture, 'editPicture').at(-1).args[0], {
         id: otherPictureId, name: '新归属图片', introduction: undefined, category: undefined, tags: []
       })
+    })
+  }
+})
+
+test('C1 rejects a mismatched target and never uses another ID to read materials', async t => {
+  const fixture = await mount(t, detailPath, {
+    getSpaceVOById: async () => ({ ...savedSpace, id: otherSpaceId }),
+    getMySpacePermissions: async () => editPermissions
+  })
+  await flush()
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|批量管理|上传图片/)
+  assert.equal(calls(fixture, 'listPictureVOByPage').length, 0)
+  assertNoWrites(fixture)
+})
+
+test('C1 failed originals remain readable for a viewer but expose no retry, edit, upload or delete', async t => {
+  const fixture = await mount(t, detailPath, {
+    listPictureVOByPage: async () => ({ records: [{ ...savedPicture, recallStatus: 'FAILED' }], total: 1 })
+  })
+  await flush()
+  assert.match(text(fixture.root), /保留的图片名称.*整理失败/)
+  assert.doesNotMatch(text(fixture.root), /上传图片|重试|批量管理|删除/)
+  assertNoWrites(fixture)
+})
+
+test('C1 same-id replacement, foreground denial and stale reads clear every previous owner', async t => {
+  const pending = deferred()
+  const fixture = await mount(t, detailPath, {
+    getMySpacePermissions: async () => editPermissions,
+    listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 })
+  })
+  await flush()
+  await click(button(fixture.root, '批量管理'))
+  fixture.handlers.getMySpacePermissions = () => pending.promise
+  fixture.userStore.currentUser = { id: '42' }
+  await flush()
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|保留的图片名称|退出批量|上传图片/)
+  pending.resolve(editPermissions)
+  await flush()
+  assert.ok(button(fixture.root, '批量管理'))
+  fixture.handlers.listPictureVOByPage = async () => { throw Object.assign(new Error('已撤权'), { code: 40101 }) }
+  await click(button(fixture.root, '搜索'))
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|保留的图片名称|批量管理|上传图片/)
+  assert.match(text(fixture.root), /权限|无权/)
+  assertNoWrites(fixture)
+})
+
+test('C1 only active search and category or format filters change the empty state', async t => {
+  const fixture = await mount(t)
+  await flush()
+  assert.match(text(fixture.root), /空间暂无图片/)
+  await fill(input(fixture.root, '搜索图片名称或简介…'), '林间')
+  await click(button(fixture.root, '搜索'))
+  assert.match(text(fixture.root), /没有符合/)
+  assert.doesNotMatch(text(fixture.root), /空间暂无图片/)
+  await click(button(fixture.root, '清除筛选'))
+  assert.match(text(fixture.root), /空间暂无图片/)
+  assert.equal(calls(fixture, 'listPictureVOByPage').at(-1).args[0].searchText, undefined)
+  assertNoWrites(fixture)
+})
+
+test('C2 URL drafts recheck exact target and discard a delayed grant after tab or session changes', async t => {
+  for (const change of ['tab', 'session', 'name', 'denied']) {
+    await t.test(change, async t => {
+      const fixture = await mount(t, detailPath, {
+        getMySpacePermissions: async () => editPermissions,
+        post: async () => ({ id: pictureId, spaceId })
+      })
+      await flush()
+      await click(button(fixture.root, '上传图片'))
+      await click(button(fixture.root, 'URL 上传'))
+      await fill(input(fixture.root, 'https://example.com/image.jpg'), 'https://example.com/private.jpg')
+      const pending = deferred()
+      fixture.handlers.getMySpacePermissions = () => pending.promise
+      if (change === 'name') fixture.handlers.getSpaceVOById = async () => ({ ...savedSpace, spaceName: '已更名' })
+      const submission = click(button(fixture.root, '上传到空间'))
+      await flush()
+      if (change === 'session') fixture.userStore.currentUser = { id: '42' }
+      if (change === 'tab') fixture.route.query.tab = 'documents'
+      pending.resolve(change === 'denied' ? viewPermissions : editPermissions)
+      await submission
+      assertNoWrites(fixture)
+      assert.equal(findClass(fixture.root, 'upload-panel'), undefined)
+    })
+  }
+})
+
+async function choose(fixture, file) {
+  const picker = descendants(fixture.root).find(node => node.tag === 'input' && node.props.type === 'file')
+  assert.ok(picker, 'native file picker must be available')
+  picker.files = [file]
+  await invoke(picker, 'onChange')
+  await flush()
+  return picker
+}
+
+for (const kind of ['picture', 'document']) {
+  const image = kind === 'picture'
+  const api = image ? 'uploadPicture' : 'uploadDocument'
+  const file = new File(['fixture'], image ? '云图.png' : '笔记.pdf', { type: image ? 'image/png' : 'application/pdf' })
+  async function ready(t, upload, overrides = {}) {
+    const fixture = await mount(t, detailPath, {
+      getMySpacePermissions: async () => editPermissions, [api]: upload, ...overrides
+    })
+    await flush()
+    if (!image) {
+      fixture.route.query.tab = 'documents'
+      await flush()
+    }
+    await click(button(fixture.root, image ? '上传图片' : '上传文档'))
+    assert.match(text(findClass(fixture.root, 'upload-panel')), /原有空间名称.*私有/)
+    await choose(fixture, file)
+    assert.equal(calls(fixture, api).length, 0)
+    return fixture
+  }
+
+  test('C-R1-02 deletion refresh during a sent upload settles once: ' + kind, async t => {
+    for (const result of ['unchanged', 'renamed', 'unknown', 'refused']) {
+      await t.test(result, async t => {
+        confirmAction(t)
+        const response = deferred()
+        let space = { ...savedSpace }
+        const list = image ? 'listPictureVOByPage' : 'listDocuments'
+        const remove = image ? 'deletePicture' : 'deleteDocument'
+        const row = image ? savedPicture : { id: '701', name: '旧文档.pdf', format: 'PDF', pageCount: 2 }
+        let records = [row]
+        const fixture = await ready(t, () => response.promise, {
+          getSpaceVOById: async () => space,
+          [list]: async () => ({ records, total: records.length }),
+          [remove]: async () => {
+            records = []
+            space = { ...space, totalCount: 0, spaceName: result === 'unchanged' ? savedSpace.spaceName : '改名后的空间' }
+            return true
+          }
+        })
+        const root = fixture.root
+        const submission = invoke(button(root, '上传到空间'), 'onClick')
+        await flush()
+        assert.equal(calls(fixture, api).length, 1)
+        const otherTab = () => descendants(root).find(node => node.props['aria-label'] === (image ? '文档' : '图片'))
+        assert.equal(otherTab().props.disabled, true)
+        await click(descendants(root).find(node => node.props['aria-label'] === '删除 ' + row.name))
+        assert.equal(calls(fixture, remove).length, 1)
+        assert.equal(calls(fixture, 'getSpaceVOById').length, 3)
+        assert.ok(text(root).includes(space.spaceName))
+        assert.equal(otherTab().props.disabled, true)
+        const before = calls(fixture, 'getWorkspaceSummary').length
+        const reads = calls(fixture, list).length
+        if (result === 'unknown') response.reject(new Error('网络中断'))
+        else if (result === 'refused') response.reject(Object.assign(new Error('空间额度不足'), { code: 50001 }))
+        else response.resolve({ id: '905', spaceId })
+        await submission
+        await flush()
+        assert.equal(calls(fixture, api).length, 1)
+        assert.equal(otherTab().props.disabled, false)
+        if (result === 'refused') {
+          assert.match(text(root), /空间额度不足/)
+          assert.equal(button(root, '上传到空间').props.disabled, true, 'a renamed target needs a new selection after rejection')
+          assert.equal(calls(fixture, 'getWorkspaceSummary').length, before)
+          return
+        }
+        assert.match(text(root), result === 'unknown' ? /上传结果尚未确认/ : /已存入/)
+        assert.ok(text(root).includes(space.spaceName))
+        assert.equal(calls(fixture, 'getWorkspaceSummary').length, before + 1)
+        assert.equal(calls(fixture, list).length, reads + 1)
+        assert.deepEqual(calls(fixture, 'getSpaceVOById').map(c => c.args[0]), Array(4).fill(spaceId))
+        await click(button(root, image ? '上传图片' : '上传文档'))
+        assert.ok(findClass(root, 'upload-panel'))
+        assert.equal(button(root, '上传到空间').props.disabled, true)
+        assert.equal(calls(fixture, api).length, 1)
+      })
+    }
+  })
+
+  const source = image ? 'pictures' : 'documents'
+  const other = image ? 'documents' : 'pictures'
+  const sourceList = image ? 'listPictureVOByPage' : 'listDocuments'
+  const otherList = image ? 'listDocuments' : 'listPictureVOByPage'
+  const label = image ? '图片' : '文档'
+  const populated = {
+    listPictureVOByPage: async () => ({ records: [{ ...savedPicture, spaceId }], total: 1 }),
+    listDocuments: async () => ({ records: [{ id: '701', spaceId, name: '旧文档.pdf', format: 'PDF', pageCount: 2 }], total: 1 })
+  }
+
+  function listsFor(fixture, before) {
+    const reads = fixture.calls.slice(before).filter(c => [sourceList, otherList].includes(c.name))
+    for (const { name, args } of reads) {
+      const [key, page] = name === 'listDocuments' ? args : [args[0].spaceId, args[0].current]
+      assert.equal(key, spaceId)
+      assert.equal(page, 1)
+    }
+    return [sourceList, otherList].map(name => reads.filter(c => c.name === name).length)
+  }
+
+  test('C-R2-01 reconcile the original list across same-space history: ' + kind, async t => {
+    for (const move of ['stay', 'switch', 'back']) {
+      for (const result of ['saved', 'unknown', 'refused']) {
+        await t.test(move + '/' + result, async t => {
+          const response = deferred()
+          const fixture = await ready(t, () => response.promise, populated)
+          const { root, route } = fixture
+          const start = invoke(button(root, '上传到空间'), 'onClick')
+          await flush()
+          const write = calls(fixture, api)[0]
+          assert.equal(image ? write.args[0].get('spaceId') : write.args[1], spaceId)
+          const before = fixture.calls.length
+          const selected = tab => descendants(root).some(el => el.props['aria-label'] ===
+            (tab === 'pictures' ? '图片' : '文档') && el.props['aria-pressed'])
+          if (move !== 'stay') { route.query.tab = other; await flush() }
+          if (move === 'back') { route.query.tab = source; await flush() }
+          assert.deepEqual(listsFor(fixture, before), [0, 0])
+          if (result === 'refused') response.reject(Object.assign(new Error('空间大小不足'), { code: 50001, status: 200 }))
+          else if (result === 'unknown') response.reject(new Error('断线'))
+          else response.resolve({ id: '809', spaceId })
+          await start
+          await flush()
+          const switched = move === 'switch'
+          assert.ok(selected(switched ? other : source))
+          assert.equal(calls(fixture, api).length, 1)
+          const reads = fixture.calls.slice(before)
+          if (result === 'refused') {
+            assert.match(text(root), /空间大小不足/)
+            assert.deepEqual(listsFor(fixture, before), [0, switched ? 1 : 0])
+            assert.ok(!findButton(root, '重新核对'))
+            if (switched) {
+              assert.match(text(root), new RegExp(label + '.*重新选择'))
+              assert.doesNotMatch(text(root), /云图.png|笔记.pdf/)
+              assert.ok(!findClass(root, 'upload-panel'))
+              route.query.tab = source
+              await flush()
+              await click(button(root, '上传' + label))
+              assert.equal(button(root, '上传到空间').props.disabled, true)
+              assert.doesNotMatch(text(root), /空间大小不足|云图.png|笔记.pdf/)
+            } else {
+              assert.equal(button(root, '上传到空间').props.disabled, false)
+            }
+          } else {
+            assert.deepEqual(listsFor(fixture, before), [1, switched ? 1 : 0])
+            assert.deepEqual(reads.filter(c => c.name === 'getMySpacePermissions').map(c => c.args[0]), [spaceId])
+            assert.ok(reads.findIndex(c => c.name === 'getMySpacePermissions') < reads.findIndex(c => c.name === sourceList))
+            assert.equal(reads.filter(c => c.name === 'getWorkspaceSummary').length, 1)
+            assert.match(text(root), result === 'unknown' ? /上传结果尚未确认/ : /已存入/)
+            if (result === 'unknown' || switched) {
+              assert.match(text(root), new RegExp(label + '列表'))
+              const check = fixture.calls.length
+              await click(button(root, '重新核对'))
+              assert.ok(selected(source))
+              assert.deepEqual(listsFor(fixture, check), [1, 0])
+              assert.deepEqual(fixture.calls.slice(check).filter(c => c.name === 'getMySpacePermissions').map(c => c.args[0]), [spaceId])
+              assert.equal(fixture.calls.slice(check).filter(c => c.name === 'getWorkspaceSummary').length, 1)
+              if (switched) assert.equal(calls(fixture, 'replace').at(-1).args[0].query.tab, source)
+            }
+          }
+          assert.equal(calls(fixture, api).length, 1)
+        })
+      }
+    }
+  })
+
+  test('C-R2-01 original-list verification belongs to this login, space and upload only: ' + kind, async t => {
+    for (const change of ['denied', 'mismatch', 'offline', 'relogin', 'space', 'next']) {
+      await t.test(change, async t => {
+        const upload = deferred(), permissions = deferred(), original = deferred()
+        const fixture = await ready(t, () => upload.promise, populated)
+        const { root, route, handlers } = fixture
+        const sent = invoke(button(root, '上传到空间'), 'onClick')
+        await flush()
+        const before = fixture.calls.length
+        route.query.tab = other
+        handlers.getMySpacePermissions = () => permissions.promise
+        handlers[sourceList] = () => original.promise
+        upload.reject(new Error('断线'))
+        await sent
+        await flush()
+        assert.deepEqual(listsFor(fixture, before), [0, 0])
+        assert.doesNotMatch(text(root), /原有空间名称|云图.png|笔记.pdf/)
+        permissions.resolve(editPermissions)
+        await flush()
+        assert.deepEqual(listsFor(fixture, before), [1, 1])
+        assert.match(text(root), /上传结果尚未确认/)
+        handlers[sourceList] = populated[sourceList]
+        if (change === 'relogin') fixture.userStore.currentUser = { id: '42' }
+        if (change === 'space') {
+          handlers[otherList] = async () => ({ records: [], total: 0 })
+          route.params.id = otherSpaceId
+        }
+        if (change === 'next') await click(button(root, image ? '上传文档' : '上传图片'))
+        await flush()
+        if (change === 'offline') original.reject(new Error('列表中断'))
+        else if (change === 'mismatch') original.resolve({ records: [{ spaceId: otherSpaceId, name: '越界条目' }], total: 1 })
+        else original.reject(Object.assign(new Error('权限已撤销'), { status: 403 }))
+        await flush()
+        assert.doesNotMatch(text(root), /越界条目|云图.png|笔记.pdf/)
+        if (change === 'denied' || change === 'mismatch') {
+          assert.match(text(root), /上传结果尚未确认.*空间或权限已变化/)
+          assert.doesNotMatch(text(root), /原有空间名称|图片列表|文档列表|922337/)
+          assert.ok(!findButton(root, '重新核对'))
+        } else if (change === 'offline') {
+          assert.match(text(root), new RegExp(label + '列表暂时无法核实'))
+          await click(button(root, '重新核对'))
+          assert.deepEqual(listsFor(fixture, before), [2, 1])
+          assert.doesNotMatch(text(root), /列表暂时无法核实/)
+        } else {
+          assert.match(text(root), /原有空间名称/)
+          assert.doesNotMatch(text(root), /上传结果尚未确认|空间或权限已变化|重新核对/)
+          if (change === 'next') assert.equal(button(root, '上传到空间').props.disabled, true)
+        }
+        assert.equal(calls(fixture, api).length, 1)
+      })
+    }
+  })
+
+  test('C-R2-01 a late summary for the previous receipt cannot cancel a new verified upload: ' + kind, async t => {
+    const first = deferred(), oldSummary = deferred(), second = deferred()
+    const fixture = await ready(t, () => first.promise, { ...populated, getWorkspaceSummary: () => oldSummary.promise })
+    const { root, route, handlers } = fixture
+    const submit = () => invoke(button(root, '上传到空间'), 'onClick')
+    const sent = submit()
+    await flush()
+    route.query.tab = other
+    first.reject(new Error('断线'))
+    await sent
+    await flush()
+    assert.equal(calls(fixture, 'getWorkspaceSummary').length, 1)
+    assert.match(text(root), /上传结果尚未确认/)
+    const nextApi = image ? 'uploadDocument' : 'uploadPicture'
+    handlers[nextApi] = () => second.promise
+    handlers.getWorkspaceSummary = async () => ({ complete: true, spaces: [{ spaceId, group: 'owned', canUpload: true, originals: 3 }] })
+    await click(button(root, image ? '上传文档' : '上传图片'))
+    await choose(fixture, new File(['next'], image ? '新文档.pdf' : '新图.png', { type: image ? 'application/pdf' : 'image/png' }))
+    const next = submit()
+    await flush()
+    assert.equal(calls(fixture, api).length, 1)
+    assert.equal(calls(fixture, nextApi).length, 1)
+    oldSummary.reject(Object.assign(new Error('旧请求'), { status: 403 }))
+    await flush()
+    assert.equal(button(root, '正在上传…').props.disabled, true)
+    second.resolve({ id: '903', spaceId })
+    await next
+    await flush()
+    assert.match(text(root), /已存入.*本空间有 3 项原件/)
+    assert.doesNotMatch(text(root), /尚未确认|权限已变化/)
+  })
+
+  test('C-R2-01 switching after an explicit rejection clears the file but keeps the reason: ' + kind, async t => {
+    const fixture = await ready(t, async () => { throw Object.assign(new Error('空间额度不足'), { code: 50001 }) }, populated)
+    const { root, route } = fixture
+    await click(button(root, '上传到空间'))
+    assert.match(text(root), /空间额度不足/)
+    route.query.tab = other
+    await flush()
+    assert.match(text(root), /空间额度不足.*重新选择/)
+    assert.doesNotMatch(text(root), /云图.png|笔记.pdf/)
+    fixture.userStore.currentUser = { id: '42' }
+    await flush()
+    assert.doesNotMatch(text(root), /空间额度不足|重新选择/)
+    assert.equal(calls(fixture, api).length, 1)
+  })
+
+  test('C-R1-02 same-space history during a sent upload settles before changing tabs: ' + kind, async t => {
+    const pending = deferred()
+    const fixture = await ready(t, () => pending.promise)
+    const submit = invoke(button(fixture.root, '上传到空间'), 'onClick')
+    await flush()
+    const summaries = calls(fixture, 'getWorkspaceSummary').length
+    fixture.route.query.tab = image ? 'documents' : 'pictures'
+    await flush()
+    assert.ok(findClass(fixture.root, 'upload-panel'))
+    assert.equal(calls(fixture, api).length, 1)
+    if (image) pending.resolve({ id: '805', spaceId })
+    else pending.reject(new Error('断线'))
+    await submit
+    await flush()
+    assert.equal(calls(fixture, api).length, 1)
+    assert.equal(calls(fixture, 'getWorkspaceSummary').length, summaries + 1)
+    assert.match(text(fixture.root), image ? /已存入/ : /上传结果尚未确认/)
+    const tab = descendants(fixture.root).find(node => node.props['aria-label'] === (image ? '文档' : '图片'))
+    assert.equal(tab.props['aria-pressed'], true)
+    assert.equal(tab.props.disabled, false)
+  })
+
+  test('C-R1-02 name changes before writing still refuse the selection: ' + kind, async t => {
+    const fixture = await ready(t, async () => ({ id: '801', spaceId }))
+    fixture.handlers.getSpaceVOById = async () => ({ ...savedSpace, spaceName: '新名字' })
+    await click(button(fixture.root, '上传到空间'))
+    assertNoWrites(fixture)
+    assert.doesNotMatch(text(fixture.root), /云图.png|笔记.pdf/)
+    assert.match(text(fixture.root), /重新核对/)
+  })
+
+  test('C-R1-02 a sent response cannot settle or unlock the next upload: ' + kind, async t => {
+    for (const change of ['space', 'newLogin']) {
+      await t.test(change, async t => {
+        const first = deferred(), second = deferred()
+        const fixture = await ready(t, () => first.promise)
+        const submit = () => invoke(button(fixture.root, '上传到空间'), 'onClick')
+        const old = submit()
+        await flush()
+        assert.equal(calls(fixture, api).length, 1)
+        if (change === 'space') fixture.route.params.id = otherSpaceId
+        else fixture.userStore.currentUser = { id: '42' }
+        await flush()
+        fixture.handlers[api] = () => second.promise
+        await click(button(fixture.root, image ? '上传图片' : '上传文档'))
+        await choose(fixture, file)
+        const current = submit()
+        await flush()
+        assert.equal(calls(fixture, api).length, 2)
+        const before = fixture.calls.length
+        if (change === 'space') first.resolve({ id: '805', spaceId })
+        else first.reject(new Error('迟到的断线'))
+        await old
+        await flush()
+        assert.equal(fixture.calls.length, before)
+        assert.equal(button(fixture.root, '正在上传…').props.disabled, true)
+        assert.doesNotMatch(text(fixture.root), /已存入|上传结果尚未确认/)
+        second.resolve({ id: '806', spaceId: fixture.route.params.id })
+        await current
+        await flush()
+        assert.match(text(fixture.root), /已存入/)
+        assert.equal(calls(fixture, api).length, 2)
+      })
+    }
+  })
+
+  test('C-R1-02 losing access while reconciling only retains an anonymous receipt: ' + kind, async t => {
+    for (const status of ['saved', 'unknown']) {
+      await t.test(status, async t => {
+        const fixture = await ready(t, async () => {
+          fixture.handlers.getMySpacePermissions = async () => []
+          if (status === 'unknown') throw new Error('网络中断')
+          return { id: '807', spaceId }
+        })
+        await click(button(fixture.root, '上传到空间'))
+        assert.match(text(fixture.root), status === 'saved' ? /文件已存入/ : /上传结果尚未确认/)
+        assert.match(text(fixture.root), /空间或权限已变化/)
+        assert.doesNotMatch(text(fixture.root), /原有空间名称|云图.png|笔记.pdf|922337/)
+        fixture.userStore.currentUser = { id: '42' }
+        await flush()
+        assert.doesNotMatch(text(fixture.root), /已存入|上传结果尚未确认/)
+        assert.equal(calls(fixture, api).length, 1)
+      })
+    }
+  })
+
+  test('C2 exact target, single confirmation and separate reads after upload: ' + kind, async t => {
+    const grant = deferred(), upload = deferred()
+    const fixture = await ready(t, () => upload.promise)
+    fixture.handlers.getMySpacePermissions = () => grant.promise
+    const submit = button(fixture.root, '上传到空间')
+    const first = invoke(submit, 'onClick')
+    const second = invoke(submit, 'onClick')
+    await flush()
+    assert.equal(calls(fixture, 'getMySpacePermissions').length, 2)
+    assertNoWrites(fixture)
+    grant.resolve(editPermissions)
+    await flush()
+    assert.equal(calls(fixture, api).length, 1)
+    const args = calls(fixture, api)[0].args
+    if (image) {
+      assert.equal(args[0].get('spaceId'), spaceId)
+      assert.equal(args[0].get('file').name, file.name)
+    } else {
+      assert.equal(args[0], file)
+      assert.equal(args[1], spaceId)
+      assert.equal(typeof args[2], 'function')
+    }
+    const before = calls(fixture, 'getWorkspaceSummary').length
+    upload.resolve({ id: pictureId, spaceId, recallStatus: 'PROCESSING' })
+    await Promise.all([first, second])
+    await flush()
+    assert.match(text(fixture.root), /已存入/)
+    assert.doesNotMatch(text(fixture.root), /已可找回/)
+    assert.equal(calls(fixture, api).length, 1)
+    assert.equal(calls(fixture, 'getSpaceVOById').length, 3)
+    assert.equal(calls(fixture, 'getWorkspaceSummary').length, before + 1)
+  })
+
+  test('C2 explicit refusal can retry, but a transport failure discards the selection and reconciles once: ' + kind, async t => {
+    const fixture = await ready(t, async () => { throw Object.assign(new Error('容量不足'), { code: 40000 }) })
+    await click(button(fixture.root, '上传到空间'))
+    assert.match(text(fixture.root), /容量不足/)
+    assert.equal(calls(fixture, api).length, 1)
+    const before = calls(fixture, 'getWorkspaceSummary').length
+    fixture.handlers[api] = async () => { throw new Error('Network Error') }
+    await click(button(fixture.root, '上传到空间'))
+    assert.match(text(fixture.root), /结果.*确认.*核对/)
+    assert.equal(findButton(fixture.root, '上传到空间'), undefined)
+    assert.equal(calls(fixture, 'getWorkspaceSummary').length, before + 1)
+    assert.equal(calls(fixture, api).length, 2)
+  })
+
+  test('C2 prior file cannot follow a changed route, login, permission or a cancelled draft: ' + kind, async t => {
+    for (const phase of ['route', 'sameUser', 'otherUser', 'permission', 'cancel']) {
+      await t.test(phase, async t => {
+        const fixture = await ready(t, async () => ({ id: pictureId, spaceId }))
+        const pending = deferred()
+        fixture.handlers.getMySpacePermissions = () => pending.promise
+        const submission = invoke(button(fixture.root, '上传到空间'), 'onClick')
+        await flush()
+        if (phase === 'route') fixture.route.params.id = otherSpaceId
+        if (phase === 'sameUser' || phase === 'otherUser') fixture.userStore.currentUser = { id: phase === 'sameUser' ? '42' : '43' }
+        if (phase === 'cancel') await click(button(fixture.root, '取消上传'))
+        await flush()
+        pending.resolve(phase === 'permission' ? viewPermissions : editPermissions)
+        await submission
+        await flush()
+        assertNoWrites(fixture)
+        assert.equal(findClass(fixture.root, 'upload-panel'), undefined)
+        assert.equal(text(fixture.root).includes(file.name), false)
+      })
+    }
+  })
+}
+
+
+test('C2 an already-queued permission reply cannot write or change a new route in the same tick', async t => {
+  const grant = deferred()
+  const fixture = await mount(t, detailPath, {
+    getMySpacePermissions: async () => editPermissions,
+    uploadPicture: async () => ({ id: pictureId, spaceId })
+  })
+  await flush()
+  await click(button(fixture.root, '上传图片'))
+  await choose(fixture, new File(['picture'], 'file.jpg', { type: 'image/jpeg' }))
+  fixture.handlers.getMySpacePermissions = () => grant.promise
+  const submission = invoke(button(fixture.root, '上传到空间'), 'onClick')
+  await flush()
+  grant.resolve(editPermissions)
+  fixture.route.params.id = otherSpaceId
+  await submission
+  await flush()
+  assertNoWrites(fixture)
+  assert.doesNotMatch(text(fixture.root), /已存入|上传结果尚未确认/)
+})
+
+test('C2 a read error after a successful upload keeps the receipt and retries reads only', async t => {
+  const fixture = await mount(t, detailPath, {
+    getMySpacePermissions: async () => editPermissions,
+    uploadPicture: async () => ({ id: pictureId, spaceId })
+  })
+  await flush()
+  await click(button(fixture.root, '上传图片'))
+  await choose(fixture, new File(['picture'], 'file.jpg', { type: 'image/jpeg' }))
+  const original = fixture.handlers.getSpaceVOById
+  fixture.handlers.uploadPicture = async () => {
+    fixture.handlers.getSpaceVOById = async () => { throw new Error('容量刷新失败') }
+    return { id: pictureId, spaceId }
+  }
+  await click(button(fixture.root, '上传到空间'))
+  assert.match(text(fixture.root), /已存入.*容量刷新失败/)
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|file.jpg/)
+  fixture.handlers.getSpaceVOById = original
+  await click(button(fixture.root, '重新加载空间'))
+  assert.match(text(fixture.root), /已存入「原有空间名称」/)
+  assert.equal(calls(fixture, 'uploadPicture').length, 1)
+})
+
+test('C1 a later complete summary cannot grant first upload over a fresh refusal or revoked space', async t => {
+  for (const spaces of [[], [{ spaceId, group: 'owned', originals: 0, canUpload: false }]]) {
+    const fixture = await mount(t, detailPath, {
+      getMySpacePermissions: async () => editPermissions,
+      getWorkspaceSummary: async () => ({ complete: true, spaces })
+    })
+    await flush()
+    assert.doesNotMatch(text(fixture.root), /上传第一份素材|上传图片|上传 PDF/)
+    assertNoWrites(fixture)
+  }
+})
+
+test('C1 a stale private space grant cannot show the previous owner’s materials to another account', async t => {
+  const fixture = await mount(t, detailPath, {
+    getMySpacePermissions: async () => editPermissions,
+    listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 })
+  })
+  await flush()
+  assert.match(text(fixture.root), /保留的图片名称/)
+  assert.ok(findButton(fixture.root, '上传图片'))
+  fixture.userStore.currentUser = { id: '43', userRole: 'user' }
+  await flush()
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|保留的图片名称|上传图片|批量管理/)
+  assert.match(text(fixture.root), /权限已变化/)
+  assert.equal(calls(fixture, 'listPictureVOByPage').length, 1)
+  assertNoWrites(fixture)
+})
+
+test('C1 newer joined roles cap stale grants and summary, with the current platform admin exception', async t => {
+  const space = { ...savedSpace, userId: '73', spaceType: 1 }
+  const viewer = { userId: '42', spaceId, spaceRole: 'viewer', space }
+  const editor = { ...viewer, spaceRole: 'editor' }
+  const elevated = [...editPermissions, 'spaceUser:manage']
+  for (const [name, rows] of [['viewer', [viewer]], ['absent', []], ['unknown', [{ ...viewer, spaceRole: null }]],
+    ['foreign', [{ ...editor, userId: '72' }]], ['conflicting', [editor, viewer]]]) {
+    await t.test(name, async t => {
+      const fixture = await mount(t, detailPath, {
+        getSpaceVOById: async () => space,
+        getMySpacePermissions: async () => elevated,
+        listMyTeamSpaces: async () => rows,
+        getWorkspaceSummary: async () => ({ complete: true, spaces: [{ spaceId, group: 'joined', canUpload: true, originals: 0 }] })
+      })
+      await flush()
+      assert.doesNotMatch(text(fixture.root), /上传第一份素材|上传图片|上传 PDF|批量管理|成员管理/)
+      assert.ok(findButton(fixture.root, '重新加载空间权限'))
+      fixture.userStore.currentUser = { id: '42', userRole: 'admin' }
+      await flush()
+      assert.match(text(fixture.root), /平台管理员/)
+      assert.ok(findButton(fixture.root, '上传 PDF'))
+      fixture.userStore.currentUser = { id: '42', userRole: 'user' }
+      await flush()
+      assert.doesNotMatch(text(fixture.root), /上传第一份素材|上传图片|上传 PDF|批量管理|成员管理/)
+      fixture.handlers.listMyTeamSpaces = async () => [editor]
+      fixture.handlers.getMySpacePermissions = async () => editPermissions
+      await click(button(fixture.root, '重新加载空间权限'))
+      assert.ok(findButton(fixture.root, '上传 PDF'))
+      assert.equal(findButton(fixture.root, '成员管理'), undefined)
+      assertNoWrites(fixture)
+    })
+  }
+})
+
+function confirmAction(t) {
+  const previous = globalThis.window.confirm
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'confirm')
+  globalThis.window.confirm = globalThis.confirm = () => true
+  t.after(() => {
+    globalThis.window.confirm = previous
+    if (original) Object.defineProperty(globalThis, 'confirm', original)
+    else delete globalThis.confirm
+  })
+}
+
+async function pendingRole(t, memberId = '42') {
+  confirmAction(t)
+  const team = { ...savedSpace, spaceType: 1, userId: '200' }
+  const member = { id: '701', userId: memberId, spaceId, spaceRole: 'admin', space: team }
+  const pending = deferred()
+  const fixture = await mount(t, detailPath, {
+    getSpaceVOById: async id => ({ ...team, id }),
+    listMyTeamSpaces: async () => [{ ...member, userId: '42' }],
+    listSpaceUsers: async () => [member],
+    getMySpacePermissions: async () => [...editPermissions, 'spaceUser:manage'],
+    listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 }),
+    editSpaceUser: () => pending.promise
+  })
+  await flush()
+  await click(button(fixture.root, '成员管理'))
+  const panel = findClass(fixture.root, 'panel-overlay')
+  const select = findClass(panel, 'role-select')
+  assert.ok(panel.open)
+  const changed = invoke(select, 'onChange', { target: { value: 'viewer' } })
+  await flush()
+  assert.deepEqual(calls(fixture, 'editSpaceUser').map(x => x.args), [[{ id: '701', spaceRole: 'viewer' }]])
+  return { fixture, panel, pending, changed }
+}
+
+test('C-R1-01 own demotion always rechecks access before returning to the space', async t => {
+  for (const dismissal of ['wait', 'close', 'escape', 'backdrop', 'unknown']) {
+    await t.test(dismissal, async t => {
+      const { fixture, panel, pending, changed } = await pendingRole(t)
+      const close = findClass(panel, 'close-btn')
+      if (dismissal === 'close' && !close.props.disabled) await click(close)
+      if (dismissal === 'escape' || dismissal === 'unknown') invoke(panel, 'onCancel')
+      if (dismissal === 'backdrop') invoke(panel, 'onClick', { currentTarget: panel })
+      await flush()
+      const recheck = deferred()
+      fixture.handlers.getMySpacePermissions = () => recheck.promise
+      if (dismissal === 'unknown') pending.reject(new Error('断线'))
+      else pending.resolve(true)
+      await changed
+      await flush()
+      assert.equal(calls(fixture, 'getMySpacePermissions').length, 2)
+      assert.doesNotMatch(text(fixture.root), /成员管理|上传图片|批量管理|保留的图片名称/)
+      recheck.resolve(viewPermissions)
+      await flush()
+      assert.match(text(fixture.root), /保留的图片名称/)
+      assert.doesNotMatch(text(fixture.root), /成员管理|上传图片|批量管理/)
+      assert.equal(calls(fixture, 'editSpaceUser').length, 1)
+      assert.equal(calls(fixture, 'getMySpacePermissions').length, 2)
+    })
+  }
+})
+
+test('C-R1-01 same-space history cannot dismiss a pending demotion or skip rechecking permissions', async t => {
+  const { fixture, panel, pending, changed } = await pendingRole(t)
+  fixture.route.query.tab = 'documents'
+  await flush()
+  assert.ok(findClass(fixture.root, 'panel-overlay') === panel)
+  fixture.handlers.getMySpacePermissions = async () => viewPermissions
+  pending.resolve(true)
+  await changed
+  await flush()
+  assert.equal(calls(fixture, 'getMySpacePermissions').length, 2)
+  assert.doesNotMatch(text(fixture.root), /成员管理|上传图片|上传文档|批量管理/)
+  const tab = descendants(fixture.root).find(node => node.props['aria-label'] === '文档')
+  assert.equal(tab.props['aria-pressed'], true)
+})
+
+test('C-R1-01 member changes cannot race the permission check or completion of an upload', async t => {
+  const team = { ...savedSpace, spaceType: 1, userId: '200' }
+  const member = { id: '701', userId: '42', spaceId, spaceRole: 'admin', space: team }
+  const verify = deferred(), upload = deferred()
+  const fixture = await mount(t, detailPath, {
+    getSpaceVOById: async () => team,
+    listMyTeamSpaces: async () => [member],
+    listSpaceUsers: async () => [member],
+    getMySpacePermissions: async () => [...editPermissions, 'spaceUser:manage'],
+    listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 }),
+    uploadPicture: () => upload.promise
+  })
+  await flush()
+  const manage = () => button(fixture.root, '成员管理')
+  await click(button(fixture.root, '上传图片'))
+  await choose(fixture, new File(['a'], 'test.png', { type: 'image/png' }))
+  assert.ok(!manage().props.disabled)
+  fixture.handlers.getSpaceVOById = () => verify.promise
+  const submit = invoke(button(fixture.root, '上传到空间'), 'onClick')
+  await flush()
+  assert.equal(manage().props.disabled, true)
+  verify.resolve(team)
+  await flush()
+  assert.equal(calls(fixture, 'uploadPicture').length, 1)
+  assert.equal(manage().props.disabled, true)
+  upload.resolve({ id: '805', spaceId })
+  await submit
+  await flush()
+  assert.match(text(fixture.root), /已存入/)
+  assert.ok(!manage().props.disabled)
+  await click(manage())
+  assert.ok(findClass(fixture.root, 'panel-overlay'))
+  assert.equal(calls(fixture, 'listSpaceUsers').length, 1)
+})
+
+test('C-R1-01 old self-role responses cannot refresh a different view or login', async t => {
+  for (const change of ['space', 'account', 'relogin', 'leave']) {
+    await t.test(change, async t => {
+      const { fixture, panel, pending, changed } = await pendingRole(t)
+      invoke(panel, 'onCancel')
+      await flush()
+      if (change === 'space') fixture.route.params.id = otherSpaceId
+      else if (change === 'leave') fixture.unmount()
+      else fixture.userStore.currentUser = { id: change === 'relogin' ? '42' : '84' }
+      await flush()
+      const reads = fixture.calls.length
+      if (change === 'account') pending.reject(new Error('迟到的结果'))
+      else pending.resolve(true)
+      await changed
+      await flush()
+      assert.equal(fixture.calls.length, reads)
+      assert.equal(calls(fixture, 'editSpaceUser').length, 1)
+      assert.doesNotMatch(text(fixture.root), /迟到的结果/)
+    })
+  }
+})
+
+test('C-R1-01 changing someone else reloads members, not the entire space', async t => {
+  const { fixture, pending, changed } = await pendingRole(t, '87')
+  pending.resolve(true)
+  await changed
+  await flush()
+  assert.equal(calls(fixture, 'listSpaceUsers').length, 2)
+  assert.equal(calls(fixture, 'getMySpacePermissions').length, 1)
+  assert.ok(findClass(fixture.root, 'panel-overlay'))
+})
+
+test('C2 a saved response for another space is never presented as success', async t => {
+  const fixture = await mount(t, detailPath, {
+    getMySpacePermissions: async () => editPermissions,
+    uploadPicture: async () => ({ id: pictureId, spaceId: otherSpaceId })
+  })
+  await flush()
+  await click(button(fixture.root, '上传图片'))
+  await choose(fixture, new File(['picture'], 'file.jpg', { type: 'image/jpeg' }))
+  await click(button(fixture.root, '上传到空间'))
+  assert.match(text(fixture.root), /上传结果尚未确认/)
+  assert.doesNotMatch(text(fixture.root), /已存入/)
+  assert.equal(calls(fixture, 'uploadPicture').length, 1)
+})
+
+test('C1 the outgoing space is hidden immediately even if the shell keeps its DOM for a transition', async t => {
+  const fixture = await mount(t)
+  await flush()
+  const page = findClass(fixture.root, 'space-detail-page')
+  assert.ok(findClass(page, 'search-box-inline'))
+  assert.ok(!page.hidden)
+  fixture.unmount()
+  assert.equal(page.hidden, true)
+  assertNoWrites(fixture)
+})
+
+test('C1 leaving for an original must not treat its ID as a new space', async t => {
+  const fixture = await mount(t)
+  await flush()
+  fixture.route.name = 'picture-detail'
+  fixture.route.params.id = pictureId
+  await flush()
+  assert.deepEqual(calls(fixture, 'getSpaceVOById').map(call => call.args[0]), [spaceId])
+  assert.doesNotMatch(text(fixture.root), /原有空间名称/)
+  assertNoWrites(fixture)
+})
+
+test('C1 missing space during list refresh revokes the former content', async t => {
+  const fixture = await mount(t, detailPath, {
+    listPictureVOByPage: async () => ({ records: [savedPicture], total: 1 })
+  })
+  await flush()
+  fixture.handlers.listPictureVOByPage = async () => { throw Object.assign(new Error('空间不存在'), { code: 40400 }) }
+  await click(button(fixture.root, '搜索'))
+  assert.doesNotMatch(text(fixture.root), /原有空间名称|保留的图片名称/)
+  assertNoWrites(fixture)
+})
+
+test('C3 create once, and never navigate using a late, unsafe or old-session ID', async t => {
+  const { createdSpaceFor } = await import('../src/utils/spaceMaterial.js')
+  for (const ending of ['success', 'unmount', 'same-account', 'unsafe']) {
+    await t.test(ending, async t => {
+      const pending = deferred()
+      const fixture = await mount(t, 'views/SpaceCreateView.vue', { addSpace: () => pending.promise })
+      await flush()
+      const submit = button(fixture.root, '创建空间')
+      const first = invoke(submit, 'onClick')
+      await invoke(submit, 'onClick')
+      await flush()
+      assert.equal(calls(fixture, 'addSpace').length, 1)
+      if (ending === 'unmount') fixture.unmount()
+      if (ending === 'same-account') fixture.userStore.currentUser = { id: '42' }
+      pending.resolve(ending === 'unsafe' ? Number(spaceId) : spaceId)
+      await first
+      await flush()
+      assert.equal(createdSpaceFor(fixture.userStore.currentUser), ending === 'success' ? spaceId : null)
+      assert.deepEqual(calls(fixture, 'push').map(c => c.args[0]), ending === 'success' ? ['/space/' + spaceId] : [])
     })
   }
 })

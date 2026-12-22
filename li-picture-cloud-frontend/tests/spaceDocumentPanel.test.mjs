@@ -41,7 +41,8 @@ test('空空间仅对能上传的成员介绍可上传的格式', async () => {
   }
   const html = await render(['picture:upload'])
   assert.match(html, /可以上传 PDF/)
-  assert.match(html, /type="file"/)
+  // 原生选择器由详情的固定目标面板统一提供，C2 挂载该面板和真实文件另验。
+  assert.doesNotMatch(html, /type="file"/)
 })
 
 test('PDF 和文本保留失败原因，重试提示与重试按钮只给能编辑的成员', async () => {

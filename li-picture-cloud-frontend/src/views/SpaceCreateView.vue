@@ -69,7 +69,7 @@
         <div v-if="error" class="form-error">{{ error }}</div>
 
         <div class="form-actions">
-          <router-link to="/spaces" class="btn btn-outline">取消</router-link>
+          <router-link to="/space/my" class="btn btn-outline">取消</router-link>
           <button class="btn btn-primary" :disabled="submitting" @click="handleCreate">
             {{ submitting ? '创建中…' : '创建空间' }}
           </button>
@@ -80,13 +80,14 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { addSpace } from '@/api/space'
 import { listSpaceLevel } from '@/api/space'
 import { SPACE_LEVEL, SPACE_TYPE, formatSize } from '@/constants/space'
 import { buildSpaceCreatePayload } from '@/utils/spaceAccess'
+import { rememberCreatedSpace } from '@/utils/spaceMaterial'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -150,17 +151,32 @@ function selectLevel(lv) {
   form.spaceLevel = lv.value
 }
 
+let generation = 0
+watch(() => userStore.currentUser, () => {
+  generation++
+  submitting.value = false
+  error.value = form.spaceName = ''
+  form.spaceType = SPACE_TYPE.PRIVATE
+  form.spaceLevel = SPACE_LEVEL.COMMON
+}, { flush: 'sync' })
+onBeforeUnmount(() => { generation++ })
+
 async function handleCreate() {
+  const session = userStore.currentUser
+  if (!session || submitting.value) return
+  const request = ++generation
   error.value = ''
-  if (submitting.value) return
   submitting.value = true
   try {
     const newId = await addSpace(buildSpaceCreatePayload(form))
-    router.push(`/space/${newId}`)
+    if (request !== generation) return
+    const id = rememberCreatedSpace(session, newId)
+    if (id) router.push(`/space/${id}`)
+    else error.value = '无法确认新空间的编号，请返回我的空间核对。'
   } catch (e) {
-    error.value = e.message || '创建失败'
+    if (request === generation) error.value = e.message || '创建失败'
   } finally {
-    submitting.value = false
+    if (request === generation) submitting.value = false
   }
 }
 </script>
