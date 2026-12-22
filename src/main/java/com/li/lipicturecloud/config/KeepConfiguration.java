@@ -10,6 +10,7 @@ import com.li.lipicturecloud.domain.recall.AssetRepository;
 import com.li.lipicturecloud.mapper.KeepOpMapper;
 import jakarta.servlet.Filter;
 import com.li.lipicturecloud.controller.KeepPrivacyFilter;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -25,6 +26,10 @@ import java.time.Clock;
 public class KeepConfiguration {
     @Bean KeepCleanupQueue keepCleanupQueue(JdbcTemplate db,Clock clock) {
         return new MybatisKeepCleanupQueue(db,clock);
+    }
+
+    @Bean KeepCascade keepCascade(KeepRepository rows, KeepCleanupQueue queue, ObjectProvider<KeepCleaner> cleaners) {
+        return new KeepCascade(rows, queue, cleaners);
     }
 
     @Configuration(proxyBeanMethods=false)

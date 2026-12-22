@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.li.lipicturecloud.domain.recall.Asset;
+import com.li.lipicturecloud.domain.recall.AssetContentListener;
 import com.li.lipicturecloud.domain.recall.AssetKind;
 import com.li.lipicturecloud.domain.recall.AssetOrigin;
 import com.li.lipicturecloud.domain.recall.AssetRepository;
@@ -18,6 +19,8 @@ import com.li.lipicturecloud.mapper.AssetSegmentMapper;
 import com.li.lipicturecloud.model.entity.AssetEntity;
 import com.li.lipicturecloud.model.entity.AssetSegmentEntity;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,15 +36,25 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Repository
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class MybatisAssetRepository implements AssetRepository {
     private final AssetMapper assets;
     private final AssetSegmentMapper segments;
     private final ObjectMapper json;
     private final Clock clock;
+    private final ObjectProvider<AssetContentListener> listeners;
+
+    public MybatisAssetRepository(AssetMapper assets, AssetSegmentMapper segments, ObjectMapper json, Clock clock) {
+        this(assets, segments, json, clock, null);
+    }
+
+    private void contentGone(Supplier<List<Long>> lockedIds) {
+        if (listeners != null) listeners.ifAvailable(listener -> listener.contentGone(lockedIds.get()));
+    }
 
     @Override
     public Optional<Asset> findDeviceAsset(long sourceId, String contentHash) {
@@ -264,8 +277,9 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    @Transactional
     public void markDeletingByPicture(long pictureId) {
-        assets.update(null, transition("DELETING").eq("pictureId", pictureId));
+        markDeleting("pictureId", pictureId);
     }
 
     @Override
@@ -274,8 +288,17 @@ public class MybatisAssetRepository implements AssetRepository {
     }
 
     @Override
+    @Transactional
     public void markDeletingBySpace(long spaceId) {
-        assets.update(null, transition("DELETING").eq("spaceId", spaceId));
+        markDeleting("spaceId", spaceId);
+    }
+
+    private void markDeleting(String column, long value) {
+        assets.update(null, transition("DELETING").eq(column, value));
+        // Use a current read even if the caller already established an older repeatable-read snapshot.
+        contentGone(() -> assets.selectList(new QueryWrapper<AssetEntity>().select("id")
+                        .eq(column, value).eq("status", "DELETING").orderByAsc("id").last("FOR UPDATE"))
+                .stream().map(AssetEntity::getId).toList());
     }
 
     @Override
@@ -300,6 +323,7 @@ public class MybatisAssetRepository implements AssetRepository {
         if (assets.selectOne(new QueryWrapper<AssetEntity>().eq("id", id)
                 .eq("status", "DELETING").last("FOR UPDATE")) == null) return false;
         removeIndex.run();
+        contentGone(() -> List.of(id));
         deleteSegments(id);
         return assets.deleteById(id) == 1;
     }
@@ -423,6 +447,7 @@ public class MybatisAssetRepository implements AssetRepository {
                         .eq("origin", "DEVICE").in("id", assetIds).orderByAsc("id").last("FOR UPDATE"))
                 .stream().map(AssetEntity::getId).toList();
         if (deviceIds.isEmpty()) return 0;
+        contentGone(() -> deviceIds);
         segments.delete(new QueryWrapper<AssetSegmentEntity>().in("assetId", deviceIds));
         return assets.delete(new QueryWrapper<AssetEntity>().eq("origin", "DEVICE").in("id", deviceIds));
     }
