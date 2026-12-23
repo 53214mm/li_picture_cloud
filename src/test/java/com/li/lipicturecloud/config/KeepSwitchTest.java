@@ -23,6 +23,23 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class KeepSwitchTest {
+    @Test void cloudSweepUsesOnlyRecallSwitch() {
+        for (boolean recall : new boolean[]{true, false}) {
+            for (boolean device : new boolean[]{false, true}) {
+                new WebApplicationContextRunner().withUserConfiguration(RecallSweepConfiguration.class)
+                        .withPropertyValues("app.device.enabled=" + device, "app.recall.enabled=" + recall)
+                        .withBean(AssetRepository.class, () -> mock(AssetRepository.class))
+                        .withBean(RecallIndex.class, () -> mock(RecallIndex.class))
+                        .withBean(RecallConfiguration.Enabled.RecallIndexStore.class,
+                                () -> new RecallConfiguration.Enabled.RecallIndexStore(mock(com.zaxxer.hikari.HikariDataSource.class)))
+                        .run(c -> {
+                            if (recall) assertThat(c).hasSingleBean(CloudSegmentSweeper.class);
+                            else assertThat(c).doesNotHaveBean(CloudSegmentSweeper.class);
+                        });
+            }
+        }
+    }
+
     @TestConfiguration(proxyBeanMethods=false) @EnableWebMvc static class Web {}
     @Test void recallOff() { disabled(false); }
     @Test void recallOn() { disabled(true); }
