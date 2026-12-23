@@ -59,12 +59,24 @@ async function checkWidth(page, width, height) {
 }
 
 export function workspaceTests(webFixture) {
-  const start = (page, baseURL, options) => webFixture(page, baseURL, { user: member, spaces: [room], pdf: true, respond, ...options })
+  const start = (page, baseURL, options) => {
+    const fixture = { user: member, spaces: [room], pdf: true, respond, ...options }
+    return webFixture(page, baseURL, { ...fixture, respond(route, key, ok) {
+      if (key !== 'GET /api/workspace/summary' || new URL(page.url()).pathname !== '/space/my') return fixture.respond(route, key, ok)
+      const rows = [...fixture.spaces, ...(fixture.memberships || []).map(m => m.space)]
+      return ok({ complete: true, recallEnabled: true, spaces: rows.map(s => ({
+        spaceId: s.id, group: s.userId === member.id ? 'owned' : 'joined', canUpload: s.userId === member.id,
+        originals: 0, ready: 0, preparing: 0, failed: 0, unclassified: 0
+      })) })
+    } })
+  }
 
   test('B1 五页共用横栏，匿名图片和图库仍为公开页', async ({ page, baseURL }, info) => {
     const studio = { ...room, id: '32', spaceType: 1, spaceName: '工作室' }
     const invited = { ...studio, id: '33', userId: '43', spaceName: '协作小组' }
-    const report = await start(page, baseURL, { spaces: [room, studio], memberships: [{ space: invited, spaceRole: 'viewer' }] })
+    const report = await start(page, baseURL, { spaces: [room, studio], memberships: [{
+      userId: member.id, spaceId: invited.id, space: invited, spaceRole: 'viewer'
+    }] })
     for (const [url, ready, name] of [
       ['/space/my', '.space-card', 'home'], ['/space/31', '.picture-list', 'space'],
       ['/recall', '#recall-query', 'recall'], ['/picture/501', '.main-image', 'picture'],
@@ -188,7 +200,8 @@ export function workspaceTests(webFixture) {
     const enabled = info.project.name === 'development'
     const report = await start(page, baseURL, { user: { ...member, userRole: 'admin' }, spaces: [] })
     await page.goto('/space/my')
-    await expect(page.getByText(/你还没有私有空间/)).toBeVisible()
+    await expect(page.getByRole('heading', { name: '从第一个空间开始' })).toBeVisible()
+    await expect(page.locator('.space-card, .first-upload')).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'AI 助手' })).toHaveCount(0)
     for (const [width, height] of screens) {
       await checkWidth(page, width, height)
@@ -209,7 +222,7 @@ export function workspaceTests(webFixture) {
       await expect(tools(page)).toBeFocused()
     }
     expect(report.requests.filter(r => r.path.startsWith('/api/')).map(r => r.path).sort())
-      .toEqual(['/api/space/list/page/vo', '/api/spaceUser/list/my', '/api/user/current'])
+      .toEqual(['/api/space/list/page/vo', '/api/spaceUser/list/my', '/api/user/current', '/api/workspace/summary'])
   })
 
   test('B1 空间筛选、公共图库搜索和找回线索互不传递', async ({ page, baseURL }) => {
@@ -602,7 +615,7 @@ export function workspaceTests(webFixture) {
       const close = dialog(page).getByRole('button', { name: '关闭菜单' })
       await expect(close).toBeFocused()
       await expect(page.locator('body')).toHaveCSS('overflow', 'hidden')
-      await page.locator('.space-card').evaluate(el => el.focus())
+      await page.locator('.space-card .open-card').evaluate(el => el.focus())
       await expect(close).toBeFocused()
       await page.keyboard.press('Shift+Tab')
       await expect(dialog(page).locator('a,button').last()).toBeFocused()
@@ -613,8 +626,8 @@ export function workspaceTests(webFixture) {
       await expect(opener).toBeFocused()
       await expect(page.locator('body')).not.toHaveCSS('overflow', 'hidden')
     }
-    await page.locator('.space-card').focus()
-    await expect(page.locator('.space-card')).toBeFocused()
+    await page.locator('.space-card .open-card').focus()
+    await expect(page.locator('.space-card .open-card')).toBeFocused()
   })
 
   test('B1 搜索不折行，宽屏保留输入区，窄屏按原有单列回流', async ({ page, baseURL }) => {

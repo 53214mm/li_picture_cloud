@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { workspaceTests } from './workspace.js'
 import { spaceDetailTests } from './spaceDetail.js'
+import { mySpaceTests } from './mySpace.js'
 
 // The deployed HTML references Google Fonts. Keep frontend-only tests offline.
 test.beforeEach(async ({ page, baseURL }) => {
@@ -29,6 +30,8 @@ async function fixture(page, { user = member, authStatus = 200 } = {}) {
     let data = []
     if (path === '/api/user/current') return route.fulfill({ status: authStatus, json: { code: authStatus === 200 ? 0 : 50000, data: user, message: '连接失败' } })
     if (path === '/api/user/login') data = member
+    else if (path === '/api/space/list/page/vo') data = { current: 1, size: 20, records: [], total: 0 }
+    else if (path === '/api/workspace/summary') data = { complete: true, recallEnabled: true, spaces: [] }
     else if (path.includes('/list/page')) data = { records: [], total: 0 }
     else if (path.includes('tag_category')) data = { tagList: [], categoryList: [] }
     return route.fulfill({ json: { code: 0, data } })
@@ -51,9 +54,14 @@ test('protected refresh waits for authentication before mounting legacy workspac
   await expect(page.getByText('正在确认登录状态')).toBeVisible()
   await expect(page.locator('.my-space-page')).toHaveCount(0)
   expect(requests.some(path => path.startsWith('/api/space'))).toBe(false)
+  expect(requests).not.toContain('/api/workspace/summary')
   release()
   await expect(page.locator('.app-layout')).toBeVisible()
-  await expect(page.getByRole('heading', { name: '我的空间', exact: true })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: '主导航' }).locator('[aria-current]')).toHaveText('我的空间')
+  await expect(page.getByRole('heading', { name: '从第一个空间开始', level: 1, exact: true })).toBeVisible()
+  await expect(page.locator('.my-space-page')).toHaveAttribute('data-state', 'no-spaces')
+  expect(requests.filter(path => path.startsWith('/api/space') || path === '/api/workspace/summary').sort())
+    .toEqual(['/api/space/list/page/vo', '/api/spaceUser/list/my', '/api/workspace/summary'])
   await expect(page).toHaveURL(/\/space\/my$/)
 })
 
@@ -442,7 +450,12 @@ test.afterEach(async ({ page }, info) => {
   const report = records.get(page)
   if (!report) return
   report.images = await page.locator('.result img').evaluateAll(images => images.map(img => img.getAttribute('src')))
-  await writeFile(info.outputPath('network.json'), JSON.stringify(report, null, 2))
+  const redacted = report.requests.map(r => {
+    if (r.path === '/api/recall/searches') return { ...r, body: undefined }
+    if (r.path === '/api/ai/chat/clear') return { ...r, search: undefined }
+    return r
+  })
+  await writeFile(info.outputPath('network.json'), JSON.stringify({ ...report, requests: redacted }, null, 2))
   expect(report.blocked).toEqual([])
   expect(report.bridge).toEqual([])
   expect(report.errors).toEqual([])
@@ -485,7 +498,10 @@ async function webFixture(page, baseURL, options = {}) {
         return true
       case 'POST /api/user/login': status = 200; return ok(member)
       case 'POST /api/user/logout': status = 401; return ok(true)
-      case 'POST /api/space/list/page/vo': return ok({ records: options.spaces || [], total: options.spaces?.length || 0 })
+      case 'POST /api/space/list/page/vo': return ok({ current: 1, size: 20, records: options.spaces || [], total: options.spaces?.length || 0 })
+      case 'GET /api/workspace/summary':
+        if (options.respond) return options.respond(route, key, ok)
+        return ok({ complete: true, recallEnabled: true, spaces: [] })
       case 'GET /api/space/list/level': return ok([])
       case 'POST /api/spaceUser/list/my': return ok(options.memberships || [])
       case 'GET /fixture/cloud.png': return file(png, 'image/png')
@@ -513,6 +529,7 @@ async function webFixture(page, baseURL, options = {}) {
 const pdfUrl = '/document/901?page=4'
 test.describe('P2-B', () => workspaceTests(webFixture))
 test.describe('P2-C', () => spaceDetailTests(webFixture, fourPages, signIn))
+test.describe('P2-D', () => mySpaceTests(monitor, fourPages, signIn))
 const startUrl = '/document/901/read?block=7&at=0&len=2'
 const splitUrl = '/document/901/read?block=8&at=-3&len=6'
 const relatedUrl = '/document/901/read?block=9'
@@ -528,8 +545,10 @@ test('P0 网页无桌面模块，混排、键盘、缓存与翻页复用查询',
   const searches = () => report.requests.filter(r => r.path.startsWith('/api/recall/'))
   await page.goto('/space/my')
   const actions = page.locator('.space-actions a')
-  await expect(actions).toHaveText(['让绫页找图', '+ 创建空间'])
-  await expect(page.locator('.empty-box')).toHaveCount(3)
+  await expect(actions).toHaveText(['进入绫页找回', '+ 创建空间'])
+  await expect(page.locator('.my-space-page')).toHaveAttribute('data-state', 'no-spaces')
+  await expect(page.getByRole('heading', { name: '从第一个空间开始' })).toBeVisible()
+  await expect(page.locator('.space-card, .first-upload, .ai-section')).toHaveCount(0)
   await capture(page, info, 'space')
   await actions.first().focus()
   await page.keyboard.press('Tab')

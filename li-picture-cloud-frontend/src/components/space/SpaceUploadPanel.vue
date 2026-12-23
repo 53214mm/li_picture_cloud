@@ -2,20 +2,20 @@
   <section v-if="target" class="upload-panel" aria-label="上传到指定空间" @keydown.esc="!editing && cancel()">
     <div class="target-line">
       <p id="file-target">上传到「<strong>{{ target.spaceName }}</strong>」<span>{{ visibility }}</span></p>
-      <button class="btn btn-outline btn-sm" :disabled="sending" @click="cancel">取消上传</button>
+      <button ref="cancelButton" class="btn btn-outline btn-sm" :disabled="sending" @click="cancel">取消上传</button>
     </div>
-    <div v-if="picture" class="modes" role="group" aria-label="图片来源">
+    <div v-if="picture && !fileOnly" class="modes" role="group" aria-label="图片来源">
       <button v-for="(label, key) in sources" :key="key" class="btn btn-sm"
               :aria-pressed="mode === key" :disabled="busy" @click="switchSource(key)">{{ label }}</button>
     </div>
     <p id="file-limits" class="limits">{{ limits }}<span v-if="remaining">{{ remaining }}</span></p>
     <div v-if="mode === 'file'" class="upload-drop-zone">
-      <input ref="picker" :key="generation" type="file" :accept="accept" hidden
+      <input v-if="!fileOnly" ref="picker" :key="generation" type="file" :accept="accept" hidden
              :disabled="busy" @change="onFileChange" @cancel="onPickerCancel">
       <img v-if="preview" :src="preview" alt="待上传图片预览">
       <span v-if="file" class="filename">{{ file.name }} · {{ formatSize(file.size) }}</span>
       <button v-if="preview" class="btn btn-outline btn-sm" :disabled="busy" @click="editing = true">编辑</button>
-      <button ref="chooseButton" class="btn btn-outline" :disabled="busy" aria-describedby="file-target file-limits"
+      <button v-if="!fileOnly" ref="chooseButton" class="btn btn-outline" :disabled="busy" aria-describedby="file-target file-limits"
               @click="choose">{{ file ? '重新选择' : '选择文件' }}</button>
     </div>
     <label v-else class="url-row">图片网址
@@ -56,7 +56,8 @@ import { captureTarget, matchesTarget, sameUploadRecipient, checkSpaceFile, spac
 const props = defineProps({
   space: { type: Object, required: true },
   permissions: { type: Array, required: true },
-  kind: { type: String, required: true }
+  kind: { type: String, required: true },
+  fileOnly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['cancel', 'accessDenied', 'settled', 'sending'])
 const user = useUserStore()
@@ -106,9 +107,22 @@ watch(target, (next, old) => {
   if (wasSending) emit('sending', false)
 }, { flush: 'sync' })
 // 父视图切换归属时同步作废，不能等 Vue 下一次渲染卸载子组件。
-defineExpose({ discard, editing, busy, get refusal() { return refusal } })
-onBeforeUnmount(discard)
-onMounted(() => chooseButton.value?.focus?.())
+const cancelButton = ref(null)
+let mounted = false
+// 首页在选件后才取得真实授权。每次选择单独挂载，只接受该次已核实的文件。
+function acceptFile(selected, recipient) {
+  if (!mounted || !props.fileOnly || busy.value || generation.value !== 0 ||
+      !matchesTarget(recipient, props.space, user.currentUser, props.permissions, props.kind)) return false
+  selectFile(selected)
+  return !!file.value
+}
+defineExpose({ discard, acceptFile, editing, busy, get refusal() { return refusal } })
+onBeforeUnmount(() => { mounted = false; discard() })
+onMounted(() => {
+  mounted = true
+  const first = props.fileOnly ? cancelButton : chooseButton
+  first.value?.focus?.()
+})
 
 function cancel() {
   if (sending.value) return

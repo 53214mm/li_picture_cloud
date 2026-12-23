@@ -86,7 +86,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
+import { useUserStore } from '@/stores/user'
+import { consumeWorkspaceRecall } from '@/utils/workspaceRecallIntent'
 import { useDesktopSession } from '@/integrations/desktopSession'
 import RecallImage from '@/components/recall/RecallImage.vue'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
@@ -114,7 +116,15 @@ const countLabel = computed(() => countText({
 const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(part.value.items)
   : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: part.value.items }] }])
 function submit() { if (query.value.trim()) search(query.value.trim()) }
-onMounted(() => input.value?.focus())
+const router = useRouter(), user = useUserStore()
+onMounted(() => {
+  input.value?.focus()
+  const intent = consumeWorkspaceRecall(router, sessionKey.value, user.currentUser)
+  if (intent) {
+    query.value = intent
+    submit()
+  }
+})
 onBeforeUnmount(dispose)
 </script>
 

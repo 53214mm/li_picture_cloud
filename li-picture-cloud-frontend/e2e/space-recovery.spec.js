@@ -93,9 +93,13 @@ test('managed-space failure preserves the user filter and only shows empty after
 
 test('owned-space failure leaves joined teams usable and exposes a scoped retry at 320px', async ({ page }, testInfo) => {
   let broken = true
-  const joined = { space: { ...space, id: '9223372036854775804', userId: '77', spaceType: 1, spaceName: '已加入的团队' }, spaceRole: 'viewer' }
+  const joined = { userId: member.id, spaceId: '9223372036854775804',
+    space: { ...space, id: '9223372036854775804', userId: '77', spaceType: 1, spaceName: '已加入的团队' }, spaceRole: 'viewer' }
   const calls = await fixture(page, {
-    '/api/space/list/page/vo': route => broken ? failure(route, '已创建空间读取失败') : success(route, { records: [space], total: 1 }),
+    '/api/space/list/page/vo': route => broken ? failure(route, '已创建空间读取失败') : success(route, { current: 1, size: 20, records: [space], total: 1 }),
+    '/api/workspace/summary': route => success(route, { complete: true, recallEnabled: true,
+      spaces: [space, joined.space].map(s => ({ spaceId: s.id, group: s === space ? 'owned' : 'joined', canUpload: s === space,
+        originals: 1, ready: 1, preparing: 0, failed: 0, unclassified: 0 })) }),
     '/api/spaceUser/list/my': route => success(route, [joined])
   })
   await page.setViewportSize({ width: 320, height: 844 })
@@ -108,6 +112,7 @@ test('owned-space failure leaves joined teams usable and exposes a scoped retry 
   await page.getByRole('button', { name: '重新加载已创建空间', exact: true }).click()
   await expect(page.getByText('原有空间', { exact: true })).toBeVisible()
   expect(calls.filter(call => call.path === '/api/spaceUser/list/my').length).toBe(joinedReads)
+  expect(calls.filter(call => call.path === '/api/workspace/summary').length).toBe(2)
   expect(writes(calls)).toEqual([])
   expect(await page.evaluate(() => {
     // eslint-disable-next-line no-undef

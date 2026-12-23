@@ -69,7 +69,7 @@ async function monitor(page, baseURL, response) {
     const { origin, pathname: path, search } = url
     const method = req.method()
     const entry = { method, origin, path, search, type: req.resourceType() }
-    if (req.postData() && path !== '/api/user/login') entry.body = req.postData()
+    if (req.postData() && !['/api/user/login', '/api/recall/searches'].includes(path)) entry.body = req.postData()
     report.requests.push(entry)
     if (origin === baseURL) {
       if (method === 'GET' && req.isNavigationRequest() && !path.startsWith('/api/')) return route.fallback()
@@ -114,7 +114,8 @@ async function setup(page, baseURL, auth = 200, manyPage) {
         return true
       case 'POST /api/user/login': auth = 200; return ok(member)
       case 'POST /api/user/logout': auth = 401; return ok(true)
-      case 'POST /api/space/list/page/vo': return ok({ records: [], total: 0 })
+      case 'POST /api/space/list/page/vo': return ok({ current: 1, size: 20, records: [], total: 0 })
+      case 'GET /api/workspace/summary': return ok({ complete: true, recallEnabled: true, spaces: [] })
       case 'GET /api/space/list/level':
       case 'POST /api/spaceUser/list/my': return ok([])
       case 'POST /api/recall/searches': return ok({ searchId: 's' + (++posts), view: manyPage ? 'many' : 'one' })
@@ -218,6 +219,16 @@ test('P2-B 模拟桌面菜单与页面入口分离，换号关闭账户，测试
       return range.getClientRects().length
     }))
     expect(actionLines, 'space action labels at ' + width).toEqual([1, 1, 1, 1])
+    if (width === 320 || width === 375) {
+      await expect(page.locator('.my-space-page')).toHaveAttribute('data-state', 'no-spaces')
+      const centers = await page.locator('.space-actions a').evaluateAll(links => links.map(link => {
+        const { top, height } = link.getBoundingClientRect()
+        return Math.round(top + height / 2)
+      }))
+      expect(centers[1]).toBe(centers[0])
+      expect(centers[2]).toBeGreaterThan(centers[1])
+      expect(centers[3]).toBe(centers[2])
+    }
     await page.screenshot({ path: info.outputPath('workspace-' + width + '.png'), animations: 'disabled' })
     const tools = nav.getByRole('button', { name: '工具' })
     await tools.click()
@@ -236,11 +247,37 @@ test('P2-B 模拟桌面菜单与页面入口分离，换号关闭账户，测试
   expect(report.requests.some(r => r.path.startsWith('/api/') && /task|chat|recall/.test(r.path))).toBe(false)
 })
 
+test('P2-D D13 云空间为空仍按本次设备授权展示范围，同号重登移除本机入口', async ({ page, baseURL }, info) => {
+  const report = await setup(page, baseURL)
+  await page.goto('/space/my')
+  const home = page.locator('.my-space-page')
+  await expect(home).toHaveAttribute('data-state', 'no-spaces')
+  await expect(home.locator('.device-scope')).toHaveCount(0)
+  const links = home.locator('a[href^="/desktop/"]')
+  await expect(links).toHaveCount(0)
+  await changeFlags(page, { devicesEnabled: true })
+  await expect(links).toHaveText(['设备'])
+  await expect(home.locator('.device-scope')).toContainText('已授权同步的文字')
+  await expect(home.locator('.device-scope')).toContainText('不会读取本机图片或私人记录')
+  await approve(page, 'before-login')
+  await expect(links).toHaveText(['设备', '本机文件夹'])
+  await capture(page, info, 'd-devices')
+  await call(page, 'change', '42')
+  await expect(links).toHaveText(['设备'])
+  await expect(home).toHaveAttribute('data-state', 'no-spaces')
+  expect(await call(page, 'confirm', 'before-login')).toBe(false)
+  expect(await status(page)).toMatchObject({ ready: true, local: false, matches: false, previews: [], loads: [] })
+  for (const path of ['/api/space/list/page/vo', '/api/spaceUser/list/my', '/api/workspace/summary']) {
+    expect(report.requests.filter(r => r.path === path)).toHaveLength(2)
+  }
+  expect(report.requests.filter(r => r.path.startsWith('/api/recall/'))).toEqual([])
+})
+
 test('P0 跨端开关、同账号重登、入口顺序与混排', async ({ page, baseURL }, info) => {
   const report = await setup(page, baseURL)
   await page.goto('/space/my')
   const links = page.locator('.space-actions a')
-  const original = ['让绫页找图', '+ 创建空间']
+  const original = ['进入绫页找回', '+ 创建空间']
   await expect(links).toHaveText(original)
   await changeFlags(page, { desktopReady: true })
   await expect(links).toHaveText(original)
@@ -251,12 +288,15 @@ test('P0 跨端开关、同账号重登、入口顺序与混排', async ({ page,
   await changeFlags(page, { unavailable: false })
   await approve(page, 'A')
   await expect(links).toHaveText([...original, '设备', '本机文件夹'])
-  await call(page, 'change', 'B')
+  await call(page, 'change', '81')
   await expect(links).toHaveText([...original, '设备'])
   await call(page, 'change', '42')
   await expect(links).toHaveText([...original, '设备'])
   await approve(page, 'A2')
-  await expect(page.locator('.empty-box')).toHaveCount(3)
+  await expect(page.locator('.my-space-page')).toHaveAttribute('data-state', 'no-spaces')
+  await expect(page.getByRole('heading', { name: '从第一个空间开始' })).toBeVisible()
+  await expect(page.locator('.space-card, .first-upload, .ai-section')).toHaveCount(0)
+  await expect(page.locator('.device-scope')).toContainText('已授权同步的文字')
   await capture(page, info, 'space')
   await links.first().focus()
   for (const index of [1, 2, 3]) {

@@ -1,9 +1,5 @@
 <template>
   <div class="ai-panel">
-    <div v-if="messages.length > 1" class="quick-row">
-      <button class="quick-btn clear-btn" @click="clearChat">🗑️ 清空</button>
-    </div>
-
     <!-- 对话区 -->
     <div ref="chatRef" class="chat-area">
       <div v-for="(m, i) in messages" :key="i"
@@ -64,8 +60,28 @@ const streaming = ref('')
 const chatRef = ref(null)
 let chatId = localStorage.getItem(CHAT_ID_KEY) || ('pic-' + Date.now())
 
+let activeStream = null
+let disposed = false
+const clearing = ref(false)
+defineExpose({ clearHistory: clearChat, clearing, deactivate })
+
+function stopStream() {
+  const old = activeStream
+  activeStream = null
+  old?.close()
+}
+
+function deactivate() {
+  disposed = true
+  stopStream()
+}
+
 watch(messages, v => saveHistory(v), { deep: true })
-onBeforeUnmount(() => { saveHistory(messages.value); localStorage.setItem(CHAT_ID_KEY, chatId) })
+onBeforeUnmount(() => {
+  deactivate()
+  saveHistory(messages.value)
+  localStorage.setItem(CHAT_ID_KEY, chatId)
+})
 
 function scroll() { nextTick(() => { const el = chatRef.value; if (el) el.scrollTop = el.scrollHeight }) }
 
@@ -99,17 +115,27 @@ function renderMd(text) {
 
 /** ★ 清空对话：清除前端状态 + 后端记忆 */
 async function clearChat() {
-  try { await fetch('/api/ai/chat/clear?chatId=' + chatId, { method: 'POST' }) } catch { /* local state is still cleared */ }
+  if (disposed || clearing.value) return
+  clearing.value = true
+  const previous = chatId
+  stopStream()
+  loading.value = false
+  // 先切到新对话。旧请求无论成功或失败，都不能清掉等待期间发出的新消息。
   messages.value = [{ role: 'assistant', content: '你好！我是 **PicAgent** 🎨\n\n你可以让我搜索图库、分析图片，或把你提供的图片链接保存到私有空间。' }]
   streaming.value = ''
   chatId = 'pic-' + Date.now()
+  if (chatId === previous) chatId = 'pic-' + (Date.now() + 1)
   localStorage.removeItem(STORAGE_KEY)
   localStorage.setItem(CHAT_ID_KEY, chatId)
+  try {
+    await fetch('/api/ai/chat/clear?chatId=' + encodeURIComponent(previous), { method: 'POST' })
+  } catch { /* 网络异常时仍清空当前页面 */ }
+  finally { if (!disposed) clearing.value = false }
 }
 
 async function send() {
   const msg = input.value.trim()
-  if (!msg || loading.value) return
+  if (disposed || !msg || loading.value) return
   input.value = ''
   messages.value.push({ role: 'user', content: msg })
   scroll()
@@ -118,9 +144,11 @@ async function send() {
 
   const url = '/api/ai/chat/stream?message=' + encodeURIComponent(msg) + '&chatId=' + chatId
   const es = new EventSource(url)
+  activeStream = es
   let retryCount = 0
 
   es.onmessage = (event) => {
+    if (activeStream !== es) return
     retryCount = 0
     streaming.value += event.data
     try {
@@ -132,9 +160,10 @@ async function send() {
   }
 
   es.onerror = () => {
+    if (activeStream !== es) return
     retryCount++
     if (streaming.value) {
-      es.close()
+      stopStream()
       messages.value.push({ role: 'assistant', content: streaming.value })
       streaming.value = ''; loading.value = false
       return
@@ -143,12 +172,14 @@ async function send() {
       console.warn('SSE 断连，自动重连中... #' + retryCount)
       return
     }
-    es.close()
+    stopStream()
     messages.value.push({ role: 'assistant', content: '（网络异常，请重试）' })
     streaming.value = ''; loading.value = false
   }
 
-  es.addEventListener('done', () => { es.close()
+  es.addEventListener('done', () => {
+    if (activeStream !== es) return
+    stopStream()
     if (streaming.value) {
       messages.value.push({ role: 'assistant', content: streaming.value })
       localStorage.setItem(CHAT_ID_KEY, chatId)
@@ -160,18 +191,6 @@ async function send() {
 
 <style scoped>
 .ai-panel { display: flex; flex-direction: column; height: 100%; min-height: 450px; }
-
-/* 快捷按钮 */
-.quick-row { display: flex; gap: 0.5rem; padding: 0.5rem 1rem; flex-wrap: wrap; border-bottom: 1px solid #e8e6f0; }
-.quick-btn {
-  padding: 0.375rem 0.75rem; font-size: 0.75rem; font-weight: 500;
-  border: 1.5px solid #e0ddf0; background: #f8f7ff; border-radius: 8px;
-  cursor: pointer; transition: all 0.15s; white-space: nowrap;
-}
-.quick-btn:hover { border-color: #8b5cf6; background: #f0edff; }
-.quick-btn:disabled { opacity: 0.4; }
-.clear-btn { border-color: #fecaca; background: #fff5f5; color: #dc2626; }
-.clear-btn:hover { border-color: #dc2626; background: #fef2f2; }
 
 /* 对话区 */
 .chat-area { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
@@ -223,8 +242,6 @@ async function send() {
 
 @media (max-width: 767px) {
   .ai-panel { min-height: min(30rem, 70dvh); }
-  .quick-row { flex-wrap: nowrap; overflow-x: auto; padding-inline: 0.75rem; }
-  .quick-btn { min-height: 44px; flex: 0 0 auto; }
   .chat-area { padding: 0.75rem; }
   .bubble-user, .bubble-ai { max-width: 90%; }
   .input-row { padding: 0.625rem 0.75rem max(0.625rem, env(safe-area-inset-bottom)); }
