@@ -17,6 +17,7 @@ public sealed class AccountCoordinator
     private DeviceCredential? credential;
 
     public long? ActiveUserId { get; private set; }
+    public long? VerifiedUserId => verified && !locked ? ActiveUserId : null;
     public long? BackgroundUserId => locked ? null : ActiveUserId;
     public DeviceCredential? Credential => locked ? null : credential;
     public bool PreviewAllowedFor(long userId) => verified && !locked && ActiveUserId == userId;

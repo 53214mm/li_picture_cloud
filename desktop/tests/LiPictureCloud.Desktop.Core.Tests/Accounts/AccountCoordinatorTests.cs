@@ -18,6 +18,54 @@ public class AccountCoordinatorTests : IDisposable
     private Task Observe(long? user, string? change = null)
         => accounts.RefreshAsync(() => Task.FromResult(new AccountState(user)), change);
 
+    [Theory]
+    [InlineData("login")]
+    [InlineData("register")]
+    [InlineData("logout")]
+    public async Task ExplicitChangeHidesVerifiedIdentityUntilSuccessfulProbe(string reason)
+    {
+        Assert.Null(accounts.VerifiedUserId);
+        await Observe(7);
+        Assert.Equal(7, accounts.VerifiedUserId);
+        var probe = new TaskCompletionSource<AccountState>();
+        var checking = accounts.RefreshAsync(() => probe.Task, reason);
+        Assert.Null(accounts.VerifiedUserId);
+        probe.SetResult(AccountState.Failed);
+        await checking;
+        Assert.Null(accounts.VerifiedUserId);
+        await Observe(reason == "logout" ? null : 8);
+        Assert.Equal(reason == "logout" ? (long?)null : 8, accounts.VerifiedUserId);
+    }
+
+    [Fact]
+    public async Task ExpiredAccountCanContinueBackgroundOnlyUntilSameUserLogsInAgain()
+    {
+        await Observe(7);
+        accounts.Bind(new(3, "fixture", 7));
+        await accounts.RefreshAsync(() => Task.FromResult(AccountState.Failed));
+        Assert.Equal(7, accounts.VerifiedUserId);
+        await Observe(null);
+        Assert.Equal(7, accounts.BackgroundUserId);
+        Assert.NotNull(accounts.Credential);
+        Assert.Null(accounts.VerifiedUserId);
+        await Observe(7, "login");
+        Assert.Equal(7, accounts.VerifiedUserId);
+        await Observe(null, "logout");
+        Assert.Null(accounts.VerifiedUserId);
+        Assert.Null(accounts.Credential);
+    }
+
+    [Fact]
+    public async Task LateSuccessDoesNotExposeAnOldIdentity()
+    {
+        var pending = new TaskCompletionSource<AccountState>();
+        var first = accounts.RefreshAsync(() => pending.Task, "login");
+        await Observe(8, "login");
+        pending.SetResult(new(7));
+        await first;
+        Assert.Equal(8, accounts.VerifiedUserId);
+    }
+
     [Fact]
     public async Task FirstObservationActivatesUser()
     {

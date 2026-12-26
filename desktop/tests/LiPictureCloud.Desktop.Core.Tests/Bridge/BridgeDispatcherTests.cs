@@ -1,4 +1,5 @@
 using LiPictureCloud.Desktop.Core.Bridge;
+using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Shell;
 
 namespace LiPictureCloud.Desktop.Core.Tests.Bridge;
@@ -78,4 +79,56 @@ public class BridgeDispatcherTests
     [Fact]
     public async Task UnknownNotificationDoesNotSendAnError()
         => Assert.Null(await d.HandleAsync(Site, """{"type":"unknown"}"""));
+
+    [Fact]
+    public async Task BusinessErrorsKeepExistingWireFormatWhenNoDetailsAreProvided()
+    {
+        d.Register("old", _ => throw new BridgeError("NOT_LOGGED_IN"));
+        Assert.Equal("""{"id":"7","ok":false,"data":null,"error":"NOT_LOGGED_IN"}""",
+            await d.HandleAsync(Site, """{"id":"7","type":"old"}"""));
+    }
+
+    [Fact]
+    public async Task BusinessErrorCarriesOnlyTheProvidedDetails()
+    {
+        d.RegisterRequest("write", _ => throw new BridgeError("KEEP_CHANGED",
+            new { Current = new { Rev = "9007199254740993" } }));
+        Assert.Equal("""{"id":"7","ok":false,"data":{"current":{"rev":"9007199254740993"}},"error":"KEEP_CHANGED"}""",
+            await d.HandleAsync(Site, """{"id":"7","type":"write"}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"write"}""")]
+    [InlineData("""{"id":null,"type":"write"}""")]
+    [InlineData("""{"id":"","type":"write"}""")]
+    [InlineData("""{"id":"  ","type":"write"}""")]
+    public async Task RequestsWithoutUsableIdAreRejectedBeforeCallingHandler(string message)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var bridge = new BridgeDispatcher(new NavigationPolicy("https://test.lipicturecloud.com"), new DesktopLog(dir.FullName));
+            int calls = 0;
+            bridge.RegisterRequest("write", _ => Task.FromResult<object?>(++calls));
+            Assert.Null(await bridge.HandleAsync(Site, message));
+            Assert.Equal(0, calls);
+            Assert.EndsWith(" MessageRejected", Assert.Single(File.ReadLines(Assert.Single(dir.GetFiles()).FullName)));
+            Assert.Equal("""{"id":"7","ok":true,"data":1,"error":null}""",
+                await bridge.HandleAsync(Site, """{"id":"7","type":"write"}"""));
+            Assert.Equal(1, calls);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("""{"id":123,"type":"write"}""")]
+    [InlineData("""{"id":null,"id":"7","type":"write"}""")]
+    [InlineData("""{"type":"other","id":"7","type":"write"}""")]
+    public async Task MalformedRequestEnvelopeCannotTriggerWrites(string message)
+    {
+        int calls = 0;
+        d.RegisterRequest("write", _ => Task.FromResult<object?>(++calls));
+        Assert.Contains("BAD_MESSAGE", await d.HandleAsync(Site, message));
+        Assert.Equal(0, calls);
+    }
 }

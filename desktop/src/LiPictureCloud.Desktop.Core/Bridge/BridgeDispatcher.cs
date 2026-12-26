@@ -6,10 +6,15 @@ namespace LiPictureCloud.Desktop.Core.Bridge;
 
 public sealed class BridgeDispatcher(NavigationPolicy policy, DesktopLog? log = null)
 {
-    private readonly Dictionary<string, Func<JsonElement, Task<object?>>> handlers = new();
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private readonly Dictionary<string, (bool RequiresId, Func<JsonElement, Task<object?>> Invoke)> handlers = new();
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false
+    };
 
-    public void Register(string type, Func<JsonElement, Task<object?>> handler) => handlers.Add(type, handler);
+    public void Register(string type, Func<JsonElement, Task<object?>> handler) => handlers.Add(type, (false, handler));
+    public void RegisterRequest(string type, Func<JsonElement, Task<object?>> handler) => handlers.Add(type, (true, handler));
 
     public async Task<string?> HandleAsync(string sourceUri, string json)
     {
@@ -28,15 +33,20 @@ public sealed class BridgeDispatcher(NavigationPolicy policy, DesktopLog? log = 
         bool notify = string.IsNullOrEmpty(request.Id);
         if (!handlers.TryGetValue(request.Type, out var handler))
             return notify ? null : Reply(request.Id, null, "UNKNOWN_TYPE");
+        if (handler.RequiresId && string.IsNullOrWhiteSpace(request.Id))
+        {
+            log?.Write(DesktopEvent.MessageRejected);
+            return null;
+        }
 
         try
         {
-            var data = await handler(request.Payload);
+            var data = await handler.Invoke(request.Payload);
             return notify ? null : Reply(request.Id, data, null);
         }
         catch (BridgeError error)
         {
-            return notify ? null : Reply(request.Id, null, error.Code);
+            return notify ? null : Reply(request.Id, error.Details, error.Code);
         }
         catch (Exception error)
         {

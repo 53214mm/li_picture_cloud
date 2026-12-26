@@ -17,6 +17,7 @@ internal sealed class BridgeHost
     private readonly DesktopLog log;
     private readonly Action focusBrowser;
     private readonly BridgeDispatcher dispatcher;
+    private readonly IdentityNotice identity = new();
     private ulong navigationId;
     private readonly AccountCoordinator? accounts;
     private readonly SessionProbe? probe;
@@ -39,26 +40,30 @@ internal sealed class BridgeHost
         this.lifetime = lifetime;
         this.controls = controls;
         dispatcher = new BridgeDispatcher(policy, log);
-        dispatcher.Register("hello", _ => Task.FromResult<object?>(new
+        dispatcher.RegisterRequest("hello", _ =>
         {
-            version = Application.ProductVersion.Split('+')[0],
-            site = options.Site.ToString().ToLowerInvariant(),
-            deviceId = accounts?.Credential?.DeviceId.ToString(),
-            boundUserId = accounts?.Credential?.BoundUserId.ToString(),
-            deviceName = accounts?.Credential == null ? null : Environment.MachineName,
-            source = controls?.Status() is { SourceStatus: not null } state ? state : null
-        }));
+            long? user = accounts?.VerifiedUserId;
+            var device = accounts?.Credential;
+            return Task.FromResult<object?>(new
+            {
+                version = Application.ProductVersion.Split('+')[0],
+                site = options.Site.ToString().ToLowerInvariant(),
+                deviceId = device?.DeviceId.ToString(),
+                boundUserId = device?.BoundUserId.ToString(),
+                deviceName = device == null ? null : Environment.MachineName,
+                source = controls?.Status() is { SourceStatus: not null } state ? state : null,
+                session = new { verified = user.HasValue, userId = user?.ToString() }
+            });
+        });
         dispatcher.Register("sessionChanged", async payload =>
         {
             string? reason = payload.ValueKind == JsonValueKind.Object &&
                 payload.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString() : null;
-            var checking = RefreshAsync(reason ?? "unknown");
-            Push("sessionChanged", null);
-            await checking;
+            await RefreshAsync(reason ?? "unknown");
             return null;
         });
-        if (flow != null) dispatcher.Register("pair", async payload =>
+        if (flow != null) dispatcher.RegisterRequest("pair", async payload =>
         {
             PairingStart start;
             try { start = await flow.StartAsync(lifetime); }
@@ -70,14 +75,14 @@ internal sealed class BridgeHost
         });
         if (folders != null)
         {
-            dispatcher.Register("pickFolder", async _ =>
+            dispatcher.RegisterRequest("pickFolder", async _ =>
             {
                 ulong document = navigationId;
                 var choice = await folders.PickAsync(lifetime);
                 if (document != navigationId) folders.ClearSelection();
                 return choice == null ? new { cancelled = true } : choice;
             });
-            dispatcher.Register("enableSource", async payload =>
+            dispatcher.RegisterRequest("enableSource", async payload =>
             {
                 if (payload.ValueKind != JsonValueKind.Object ||
                     !payload.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
@@ -89,17 +94,17 @@ internal sealed class BridgeHost
         }
         if (controls != null)
         {
-            dispatcher.Register("removeSource", async _ =>
+            dispatcher.RegisterRequest("removeSource", async _ =>
             {
                 await controls.RemoveSourceAsync(lifetime);
                 Push("previewsInvalidated",null);
                 MarkChanged();
                 return new { };
             });
-            dispatcher.Register("status", _ => Task.FromResult<object?>(controls.Status()));
-            dispatcher.Register("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
+            dispatcher.RegisterRequest("status", _ => Task.FromResult<object?>(controls.Status()));
+            dispatcher.RegisterRequest("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
             foreach (var action in new[] { "pause", "resume" })
-                dispatcher.Register(action, async _ =>
+                dispatcher.RegisterRequest(action, async _ =>
                 {
                     await controls.SetPausedAsync(action == "pause", lifetime);
                     return new { };
@@ -150,13 +155,27 @@ internal sealed class BridgeHost
         var before = accounts.Credential;
         try
         {
-            await accounts.RefreshAsync(probe.ProbeAsync, change);
+            await accounts.RefreshAsync(() =>
+            {
+                // The coordinator has locked the old account. Notify before even a synchronous probe.
+                if (change != null) Push("sessionChanged", null);
+                return probe.ProbeAsync();
+            }, change);
             if (before != null && change == null && !lifetime.IsCancellationRequested &&
                 (!ReferenceEquals(before,accounts.Credential) || !accounts.PreviewAllowedFor(before.BoundUserId)))
                 Push("previewsInvalidated",null);
         }
         catch (Exception ex) { log.Failure(DesktopEvent.AccountStateFailed, ex); }
-        finally { MarkChanged(); }
+        finally
+        {
+            MarkChanged();
+            if (!lifetime.IsCancellationRequested &&
+                identity.ShouldPush(accounts.VerifiedUserId, accounts.Credential?.DeviceId, change != null))
+            {
+                try { Push("identityChanged", null); }
+                catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
+            }
+        }
     }
 
     internal void MarkChanged() => Interlocked.Exchange(ref dirty, 1);
