@@ -29,6 +29,15 @@ public sealed class SourceSession : IDisposable
 
     public void Restart() => Switch(accounts.Credential);
 
+    public bool RequestVerify()
+    {
+        // A paired device may have no folder yet. An expired page may not wake a background account.
+        if (accounts.Credential is not { } device || !accounts.PreviewAllowedFor(device.BoundUserId) ||
+            Current is not { Stopped: false } runner) return false;
+        runner.RequestVerify();
+        return true;
+    }
+
     internal async Task ClearLocalAsync(DeviceCredential device, SourceRunner runner)
     {
         Task stopped;
@@ -74,7 +83,9 @@ public sealed class SourceSession : IDisposable
     {
         var old = Current;
         old?.Stop();
-        Current = credential == null ? null : new(paths, credential, client, preparer);
+        Current = credential == null ? null : new(paths, credential, client, preparer,
+            verifiedGeneration: () => ReferenceEquals(accounts.Credential, credential) &&
+                accounts.PreviewAllowedFor(credential.BoundUserId) ? accounts.Generation : null);
         if (Current is { } runner && credential != null)
         {
             runner.Changed += Notify;

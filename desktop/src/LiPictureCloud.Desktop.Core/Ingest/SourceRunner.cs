@@ -7,9 +7,13 @@ namespace LiPictureCloud.Desktop.Core.Ingest;
 
 public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, IDeviceClient client,
     IImagePreparer preparer, TimeSpan? rootCheck = null, Func<long>? clock = null,
-    TimeSpan? meInterval = null) : IAsyncDisposable, ISourceControl
+    TimeSpan? meInterval = null, Func<long?>? verifiedGeneration = null) : IAsyncDisposable, ISourceControl
 {
     private readonly TimeSpan verifyInterval = meInterval ?? TimeSpan.FromMinutes(10);
+    private readonly SemaphoreSlim verifyNow = new(0, 1), retryRootNow = new(0, 1);
+    private readonly object verificationGate = new();
+    private long verificationVersion;
+    private bool checkPending;
     private int revoked;
     public long? SourceId { get; private set; }
     private readonly TimeSpan rootInterval = rootCheck ?? TimeSpan.FromSeconds(30);
@@ -50,22 +54,76 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     private volatile PreviewSource? preview;
     public PreviewSource? Preview => !Stopped && !refresh && status is "ACTIVE" or "PAUSED" or "UNAVAILABLE"
         ? preview : null;
-    private void InvalidatePreview()
+    // A manual check invalidates even reads already queued for the previous capability.
+    public void RequestVerify() => InvalidatePreview(requestCheck: true);
+
+    private void InvalidatePreview(bool requestCheck = false)
     {
-        var old = preview;
-        preview?.Invalidate();
-        preview = null;
+        PreviewSource? old;
+        lock (verificationGate)
+        {
+            if (requestCheck && Stopped) return;
+            old = preview;
+            preview = null;
+            if (requestCheck)
+            {
+                verificationVersion++;
+                checkPending = true;
+                if (verifyNow.CurrentCount == 0) verifyNow.Release();
+                if (status == "UNAVAILABLE" && retryRootNow.CurrentCount == 0) retryRootNow.Release();
+            }
+        }
+        old?.Invalidate();
         if (old != null) Notify();
     }
+
+    private (long Version, long? Account) BeginCheck()
+    {
+        lock (verificationGate)
+        {
+            // A restart or a timer may already be starting the GET requested by the page.
+            verifyNow.Wait(0);
+            return (verificationVersion, verifiedGeneration?.Invoke());
+        }
+    }
+
+    private async Task<DeviceInfo> ReadDeviceAsync(long version, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            // A cancelled monitor must not wait for, or consume, a late transport response.
+            return await client.GetMeAsync(credential.Token, token).WaitAsync(token);
+        }
+        finally
+        {
+            lock (verificationGate)
+                if (!token.IsCancellationRequested && version == verificationVersion) checkPending = false;
+        }
+    }
+
+    private void RestorePreview((long Version, long? Account) check)
+    {
+        lock (verificationGate)
+        {
+            if (Stopped || refresh || preview != null || verificationVersion != check.Version ||
+                db == null || SourceId is not long id || Root == null) return;
+            if (check.Version != 0 && verifiedGeneration != null &&
+                (check.Account == null || check.Account != verifiedGeneration())) return;
+            preview = new(credential, id, Root, db, path => watcher?.Queue(path));
+        }
+        Notify();
+    }
+
     private void RefreshSource()
     {
-        InvalidatePreview();
         refresh = true;
+        InvalidatePreview();
     }
     public void Stop()
     {
-        InvalidatePreview();
         lifetime.Cancel();
+        InvalidatePreview();
     }
     public void Pause() => ApplyIntent("PAUSED");
     public void Resume() => ApplyIntent("ACTIVE");
@@ -94,7 +152,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
 
     private void Revoke()
     {
-        if (Interlocked.Exchange(ref revoked, 1) != 0) return;
+        if (Stopped || Interlocked.Exchange(ref revoked, 1) != 0) return;
         Stop();
         Notify();
         DeviceRevoked?.Invoke();
@@ -120,29 +178,35 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         var token = cycle.Token;
         while (!token.IsCancellationRequested)
         {
-            await Task.Delay(verifyInterval, token);
+            await verifyNow.WaitAsync(verifyInterval, token);
             try
             {
+                token.ThrowIfCancellationRequested();
                 var before = status;
-                var me = await client.GetMeAsync(credential.Token, token);
+                var check = BeginCheck();
+                var me = await ReadDeviceAsync(check.Version, token);
                 token.ThrowIfCancellationRequested();
                 if (me.DeviceId != credential.DeviceId || me.BoundUserId != credential.BoundUserId)
                 { Revoke(); return; }
+                if (check.Version != Volatile.Read(ref verificationVersion)) continue;
                 if (me.Source == null || me.Source.Id != SourceId)
                 {
                     RefreshSource();
                     cycle.Cancel();
                     return;
                 }
-                if (before != status || me.Source.Status == status) continue;
-                if (status is "ACTIVE" or "PAUSED" && me.Source.Status is "ACTIVE" or "PAUSED")
-                    SetStatus(me.Source.Status);
-                else
+                if (before == status && me.Source.Status != status)
                 {
-                    RefreshSource();
-                    cycle.Cancel();
-                    return;
+                    if (status is "ACTIVE" or "PAUSED" && me.Source.Status is "ACTIVE" or "PAUSED")
+                        SetStatus(me.Source.Status);
+                    else
+                    {
+                        RefreshSource();
+                        cycle.Cancel();
+                        return;
+                    }
                 }
+                RestorePreview(check);
             }
             catch (PlatformApiException e) when (e.DeviceRejected)
             { Revoke(); return; }
@@ -172,15 +236,17 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
             {
                 try
                 {
-                    var me = await client.GetMeAsync(credential.Token, token);
+                    var check = BeginCheck();
+                    var me = await ReadDeviceAsync(check.Version, token);
                     token.ThrowIfCancellationRequested();
                     if (me.DeviceId != credential.DeviceId || me.BoundUserId != credential.BoundUserId)
                     { Revoke(); return; }
+                    if (check.Version != Volatile.Read(ref verificationVersion)) continue;
                     if (me.Source == null)
                     {
                         ClearSource();
                         started.TrySetResult();
-                        await Task.Delay(verifyInterval, token);
+                        await verifyNow.WaitAsync(verifyInterval, token);
                         continue;
                     }
                     if (me.Source is not { Status: "ACTIVE" or "PAUSED" or "UNAVAILABLE", Id: > 0 } source)
@@ -197,9 +263,8 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source.FolderPath));
                     db.SetSource(source.Id, Root, source.Status);
                     status = source.Status;
-                    preview = new(credential,source.Id,Root,db,path => watcher?.Queue(path));
-                    Notify();
                     refresh = false;
+                    RestorePreview(check);
                     try
                     {
                         if (status == "UNAVAILABLE" || !Available()) throw new RootUnavailableException();
@@ -231,7 +296,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     watcher = null;
                     started.TrySetResult();
                 }
-                await Task.Delay(TimeSpan.FromSeconds(15), token);
+                await verifyNow.WaitAsync(TimeSpan.FromSeconds(15), token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -247,6 +312,9 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         bool report = status != "UNAVAILABLE";
         if (status is "PAUSED" or "ACTIVE") db!.SetMeta("statusBeforeUnavailable", status);
         SetStatus("UNAVAILABLE");
+        // Entering this loop cancels the previous monitor, possibly mid-way through an explicit GET.
+        lock (verificationGate)
+            if (checkPending && !Stopped && verifyNow.CurrentCount == 0) verifyNow.Release();
         started.TrySetResult();
         using var cycle = CancellationTokenSource.CreateLinkedTokenSource(token);
         var deletes = DeleteLoopAsync(cycle.Token);
@@ -265,13 +333,14 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     {
                         string restore = db!.Meta("statusBeforeUnavailable") == "PAUSED" ? "PAUSED" : "ACTIVE";
                         await client.PatchSourceAsync(credential.Token, restore, token);
+                        token.ThrowIfCancellationRequested();
                         db.RemoveMeta("statusBeforeUnavailable");
                         return;
                     }
                 }
                 catch (PlatformApiException e) when (e.DeviceRejected) { throw; }
                 catch (Exception e) when (Transient(e)) { }
-                await Task.WhenAny(deletes,Task.Delay(rootInterval, token));
+                await Task.WhenAny(deletes, retryRootNow.WaitAsync(rootInterval, cycle.Token));
             }
         }
         finally
@@ -400,6 +469,11 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         Stop();
         if (loop != null) await loop;
         db?.Dispose();
+        lock (verificationGate)
+        {
+            verifyNow.Dispose();
+            retryRootNow.Dispose();
+        }
         lifetime.Dispose();
     }
 }

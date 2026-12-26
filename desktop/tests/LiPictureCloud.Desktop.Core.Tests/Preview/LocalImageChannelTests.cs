@@ -174,6 +174,43 @@ public class LocalImageChannelTests : TempFolder, IAsyncLifetime
         Assert.False(File.Exists(paths.ThumbFile(7,41)));
     }
 
+    [Fact] public async Task RecheckRejectsInFlightAndQueuedThumbnailsEvenAfterFreshSuccess()
+    {
+        var api = new FakeDevice { Source = new(3, folder, "PAUSED", 0) };
+        await using var runner = new SourceRunner(paths, device, api, api);
+        await runner.StartAsync();
+        var live = new LocalImageChannel(document, accounts, () => runner.Preview, paths, maker);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = runner.Preview;
+        Assert.NotNull(old);
+        runner.Changed += () =>
+        {
+            if (runner.Preview is { } current && current != old) restored.TrySetResult();
+        };
+        int calls = 0;
+        maker.During = () => { if (Interlocked.Increment(ref calls) == 3) entered.SetResult(); return release.Task; };
+        async Task<int> Fetch()
+        {
+            int status = 0;
+            await live.HandleAsync(Request("/thumb/41"), r => status = r.Status, default);
+            return status;
+        }
+        var previous = Enumerable.Range(0, 4).Select(_ => Fetch()).ToArray();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            runner.RequestVerify();
+            await restored.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { release.TrySetResult(); }
+        Assert.All(await Task.WhenAll(previous), status => Assert.Equal(404, status));
+        Assert.Equal(3, calls);
+        Assert.False(File.Exists(paths.ThumbFile(7, 41)));
+        Assert.Equal(200, await Fetch());
+    }
+
     [Fact] public async Task QueuedRequestCannotFollowAccountSwitch()
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

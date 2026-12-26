@@ -37,6 +37,7 @@ public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient ap
 
     public bool CanToggle => !updating && Visible?.Status is "ACTIVE" or "PAUSED";
     public bool Paused => Visible?.Status == "PAUSED";
+    public void RequestVerify() => session?.RequestVerify();
 
     public SourceSnapshot Status()
     {

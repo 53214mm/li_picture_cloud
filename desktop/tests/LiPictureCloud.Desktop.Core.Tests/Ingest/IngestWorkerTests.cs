@@ -49,11 +49,12 @@ internal sealed class FakeDevice : IDeviceClient, IImagePreparer
         Source = new(3, path, "ACTIVE", 0);
         return Task.FromResult(new SourceAuthorization(3, "ACTIVE", false));
     }
-    public Task PatchSourceAsync(string token, string status, CancellationToken ct)
+    public Func<string, CancellationToken, Task>? Patching;
+    public async Task PatchSourceAsync(string token, string status, CancellationToken ct)
     {
         Calls.Add(status);
+        if (Patching != null) await Patching(status, ct);
         if (Source != null) Source = Source with { Status = status };
-        return Task.CompletedTask;
     }
 }
 

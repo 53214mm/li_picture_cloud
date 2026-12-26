@@ -107,6 +107,13 @@ internal sealed class BridgeHost
         }
         if (controls != null)
         {
+            if (gateway != null) gateway.DeviceCheckRequested += controls.RequestVerify;
+            dispatcher.RegisterRequest("recheck", payload =>
+            {
+                RequireNoArguments(payload);
+                controls.RequestVerify();
+                return Task.FromResult<object?>(new { });
+            });
             dispatcher.RegisterRequest("removeSource", async _ =>
             {
                 await controls.RemoveSourceAsync(lifetime);

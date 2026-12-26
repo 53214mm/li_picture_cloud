@@ -65,6 +65,175 @@ public class SourceSessionTests : TempFolder, IAsyncLifetime
         Assert.Empty(controls.ListFailures().Items);
     }
 
+    [Theory, InlineData("revoked"), InlineData("identity")]
+    public async Task ImmediateDenialRemovesOnlyThisDevicesState(string reason)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.DeviceRevoked += () => cleared.TrySetResult();
+        var old = session.Current!;
+        api.Me = _ =>
+        {
+            entered.TrySetResult();
+            if (reason == "revoked") throw new PlatformApiException(HttpStatusCode.Unauthorized, "DEVICE_REVOKED");
+            return Task.FromResult(new DeviceInfo(2, "test", 7, api.Source));
+        };
+        controls.RequestVerify();
+        Assert.Null(old.Preview);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        await cleared.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(session.Current);
+        Assert.Null(accounts.Credential);
+        Assert.Null(new DeviceCredentialStore(paths).Load(7));
+        Assert.False(File.Exists(Index));
+        Assert.False(File.Exists(paths.ThumbFile(7,1)));
+        Assert.True(File.Exists(original));
+    }
+
+    [Fact] public async Task ConfirmedSourceRemovalLeavesDeviceBoundAndAvailableForAnotherCheck()
+    {
+        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var again = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int revoked = 0;
+        session.DeviceRevoked += () => revoked++;
+        session.Changed += () =>
+        {
+            if (session.Current is { Status: null } && !File.Exists(Index)) removed.TrySetResult();
+        };
+        api.Source = null;
+        controls.RequestVerify();
+        await removed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(device, accounts.Credential);
+        Assert.Null(session.Current!.Preview);
+        Assert.True(File.Exists(original));
+        Assert.Equal(0, revoked);
+        api.Me = _ => { again.TrySetResult(); return Task.FromResult(new DeviceInfo(1, "test", 7)); };
+        controls.RequestVerify();
+        await again.Task.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Theory, InlineData("proxy401"), InlineData("timeout"), InlineData("incomplete")]
+    public async Task FailedCheckKeepsDataButOnlyAFreshSuccessReopensPreview(string failure)
+    {
+        int attempts = 0, revoked = 0;
+        var old = session.Current!.Preview;
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Changed += () => { if (session.Current?.Preview != null) restored.TrySetResult(); };
+        session.DeviceRevoked += () => revoked++;
+        api.Me = _ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                failed.SetResult();
+                throw failure switch
+                {
+                    "proxy401" => new PlatformApiException(HttpStatusCode.Unauthorized,"INVALID_RESPONSE"),
+                    "timeout" => new TimeoutException(),
+                    _ => new InvalidDataException()
+                };
+            }
+            return Task.FromResult(new DeviceInfo(1, "test", 7, api.Source));
+        };
+        controls.RequestVerify();
+        await failed.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Null(session.Current!.Preview);
+        Assert.Equal(device, new DeviceCredentialStore(paths).Load(7));
+        Assert.True(File.Exists(Index));
+        Assert.True(File.Exists(paths.ThumbFile(7, 1)));
+        Assert.True(File.Exists(original));
+        Assert.Equal(0, revoked);
+        controls.RequestVerify();
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(session.Current.Preview);
+        Assert.NotSame(old, session.Current.Preview);
+        Assert.Equal(2, attempts);
+    }
+
+    [Theory, InlineData(false, 8), InlineData(true, 8), InlineData(false, 7), InlineData(true, 7)]
+    public async Task LateVerificationCannotRestoreOrRevokeAfterSwitchOrRebind(bool denied, long user)
+    {
+        var old = session.Current!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = new TaskCompletionSource<DeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int revoked = 0;
+        session.DeviceRevoked += () => revoked++;
+        api.Me = _ => { entered.TrySetResult(); return late.Task; };
+        try
+        {
+            controls.RequestVerify();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            if (user != 7) await accounts.RefreshAsync(() => Task.FromResult(new AccountState(user)), "login");
+            var next = new DeviceCredential(2, "replacement", user);
+            int nextCalls = 0;
+            api.Me = _ =>
+            {
+                Interlocked.Increment(ref nextCalls);
+                return Task.FromResult(new DeviceInfo(2, "test", user));
+            };
+            accounts.Bind(next);
+            await session.Settled.WaitAsync(TimeSpan.FromSeconds(5));
+            if (denied) late.SetException(new PlatformApiException(HttpStatusCode.Unauthorized, "DEVICE_REVOKED"));
+            else late.SetResult(new(1, "test", 7, api.Source));
+            Assert.Equal(1, Volatile.Read(ref nextCalls)); // only the new runner's startup
+            Assert.Null(old.Preview);
+            Assert.True(old.Stopped);
+            Assert.Equal(next, accounts.Credential);
+            Assert.Null(session.Current!.Preview);
+            Assert.Equal(0, revoked);
+        }
+        finally { late.TrySetCanceled(); }
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task ExpiryWhileCheckingCannotReopenPreviewEvenIfTheSameUserReturns(bool returnBeforeReply)
+    {
+        var source = api.Source!;
+        api.Source = null;
+        session.Restart();
+        await session.Settled;
+        var runner = session.Current!;
+        Assert.Null(runner.SourceId);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<DeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reopened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Me = token => { entered.TrySetResult(); return reply.Task.WaitAsync(token); };
+        runner.Changed += () =>
+        {
+            if (runner.Scanning) scanned.TrySetResult();
+            if (runner.Preview != null) reopened.TrySetResult();
+        };
+        controls.RequestVerify();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        await accounts.RefreshAsync(() => Task.FromResult(new AccountState(null)));
+        if (returnBeforeReply) await accounts.RefreshAsync(() => Task.FromResult(new AccountState(7)));
+        reply.SetResult(new(1, "test", 7, source));
+        await scanned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(runner, session.Current);
+        Assert.False(reopened.Task.IsCompleted);
+        Assert.Null(runner.Preview);
+        if (!returnBeforeReply) await accounts.RefreshAsync(() => Task.FromResult(new AccountState(7)));
+        controls.RequestVerify();
+        await reopened.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(runner.Preview);
+    }
+
+    [Fact] public async Task ExpiredPageCannotTriggerADeviceRequestForTheBackgroundAccount()
+    {
+        await accounts.RefreshAsync(() => Task.FromResult(new AccountState(null)));
+        Assert.NotNull(accounts.Credential);
+        Assert.Null(accounts.VerifiedUserId);
+        int calls = 0;
+        api.Me = _ => { Interlocked.Increment(ref calls); return Task.FromResult(new DeviceInfo(1,"test",7)); };
+        Assert.False(session.RequestVerify());
+        controls.RequestVerify();
+        await accounts.RefreshAsync(() => Task.FromResult(new AccountState(null)), "logout");
+        await session.Settled;
+        Assert.False(session.RequestVerify());
+        Assert.Equal(0, calls);
+    }
+
     [Fact] public async Task RemoveSourceClearsLocalButKeepsCredential()
     {
         await controls.RemoveSourceAsync();
