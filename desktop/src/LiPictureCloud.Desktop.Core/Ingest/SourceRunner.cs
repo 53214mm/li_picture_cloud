@@ -9,11 +9,14 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     IImagePreparer preparer, TimeSpan? rootCheck = null, Func<long>? clock = null,
     TimeSpan? meInterval = null, Func<long?>? verifiedGeneration = null) : IAsyncDisposable, ISourceControl
 {
+    private static readonly TimeSpan VerificationRetry = TimeSpan.FromSeconds(15);
     private readonly TimeSpan verifyInterval = meInterval ?? TimeSpan.FromMinutes(10);
     private readonly SemaphoreSlim verifyNow = new(0, 1), retryRootNow = new(0, 1);
     private readonly object verificationGate = new();
     private long verificationVersion;
+    private bool suspendingPreview;
     private bool checkPending;
+    private long? retryAt;
     private int revoked;
     public long? SourceId { get; private set; }
     private readonly TimeSpan rootInterval = rootCheck ?? TimeSpan.FromSeconds(30);
@@ -68,13 +71,37 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
             if (requestCheck)
             {
                 verificationVersion++;
-                checkPending = true;
-                if (verifyNow.CurrentCount == 0) verifyNow.Release();
-                if (status == "UNAVAILABLE" && retryRootNow.CurrentCount == 0) retryRootNow.Release();
+                if (suspendingPreview) return; // The first caller will wake the latest request.
+                suspendingPreview = true;
             }
         }
-        old?.Invalidate();
-        if (old != null) Notify();
+        if (!requestCheck)
+        {
+            old?.Invalidate();
+            if (old != null) Notify();
+            return;
+        }
+
+        // The old capability is already detached. Publish the pause before waiting for a
+        // delivery to finish. Neither callbacks nor the delivery lock belong under verificationGate.
+        try { if (old != null) Notify(); }
+        finally
+        {
+            old?.Invalidate();
+            WakeVerification();
+        }
+    }
+
+    private void WakeVerification()
+    {
+        lock (verificationGate)
+        {
+            suspendingPreview = false;
+            if (Stopped) return;
+            checkPending = true;
+            if (verifyNow.CurrentCount == 0) verifyNow.Release();
+            if (status == "UNAVAILABLE" && retryRootNow.CurrentCount == 0) retryRootNow.Release();
+        }
     }
 
     private (long Version, long? Account) BeginCheck()
@@ -90,15 +117,26 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     private async Task<DeviceInfo> ReadDeviceAsync(long version, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        bool received = false;
         try
         {
             // A cancelled monitor must not wait for, or consume, a late transport response.
-            return await client.GetMeAsync(credential.Token, token).WaitAsync(token);
+            var me = await client.GetMeAsync(credential.Token, token).WaitAsync(token);
+            received = true;
+            return me;
         }
         finally
         {
             lock (verificationGate)
-                if (!token.IsCancellationRequested && version == verificationVersion) checkPending = false;
+            {
+                if (!token.IsCancellationRequested && version == verificationVersion)
+                {
+                    // Retain the deadline across a change of monitor, never across a fresh success.
+                    retryAt = !received && preview == null && (checkPending || retryAt.HasValue)
+                        ? Environment.TickCount64 + (long)VerificationRetry.TotalMilliseconds : null;
+                    checkPending = false;
+                }
+            }
         }
     }
 
@@ -106,7 +144,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     {
         lock (verificationGate)
         {
-            if (Stopped || refresh || preview != null || verificationVersion != check.Version ||
+            if (Stopped || refresh || suspendingPreview || preview != null || verificationVersion != check.Version ||
                 db == null || SourceId is not long id || Root == null) return;
             if (check.Version != 0 && verifiedGeneration != null &&
                 (check.Account == null || check.Account != verifiedGeneration())) return;
@@ -178,7 +216,10 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
         var token = cycle.Token;
         while (!token.IsCancellationRequested)
         {
-            await verifyNow.WaitAsync(verifyInterval, token);
+            var delay = retryAt is long due
+                ? TimeSpan.FromMilliseconds(Math.Max(0, due - Environment.TickCount64))
+                : verifyInterval;
+            await verifyNow.WaitAsync(delay, token);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -296,7 +337,7 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
                     watcher = null;
                     started.TrySetResult();
                 }
-                await verifyNow.WaitAsync(TimeSpan.FromSeconds(15), token);
+                await verifyNow.WaitAsync(VerificationRetry, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

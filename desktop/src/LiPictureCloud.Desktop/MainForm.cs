@@ -6,6 +6,7 @@ using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Ingest;
+using LiPictureCloud.Desktop.Core.Preview;
 using LiPictureCloud.Desktop.Core.Recall;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
@@ -135,17 +136,11 @@ internal sealed class MainForm : Form
             {
                 sources.Changed += bridge.MarkChanged;
                 var ui = SynchronizationContext.Current!;
-                var activePreview = sources.Current?.Preview;
-                sources.Changed += () =>
+                var notices = new PreviewNotice(ui, () => sources.Current?.Preview, () =>
                 {
-                    if (sources.Current?.Preview == activePreview) return;
-                    ui.Post(_ =>
-                    {
-                        if (exiting || IsDisposed || sources.Current?.Preview == activePreview) return;
-                        if (activePreview != null) bridge.Push("previewsInvalidated",null);
-                        activePreview = sources.Current?.Preview;
-                    },null);
-                };
+                    if (!exiting && !IsDisposed) bridge.Push("previewsInvalidated", null);
+                });
+                sources.Changed += notices.OnChanged;
                 sources.DeviceRevoked += () =>
                 {
                     if (exiting || IsDisposed) return;

@@ -219,6 +219,72 @@ public class ImmediateVerificationTests : TempFolder
         Assert.Equal(2, Volatile.Read(ref calls));
     }
 
+    [Fact]
+    public async Task FailedExplicitCheckRetriesAfterFifteenSecondsAndOnlySuccessRestoresPreview()
+    {
+        api.Source = new(3, Directory.CreateDirectory(Path.Combine(Root, "images")).FullName, "ACTIVE", 0);
+        await using var runner = Runner(); // The normal check is an hour away.
+        await runner.StartAsync();
+        var old = Assert.IsType<Core.Preview.PreviewSource>(runner.Preview);
+        var retry = Signal();
+        var complete = Signal();
+        var restored = Signal();
+        var elapsed = new System.Diagnostics.Stopwatch();
+        int calls = 0;
+        runner.Changed += () => { if (runner.Preview != null) restored.TrySetResult(); };
+        api.Me = async token =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                elapsed.Start();
+                throw new HttpRequestException("offline");
+            }
+            elapsed.Stop();
+            retry.TrySetResult();
+            await complete.Task.WaitAsync(token);
+            return new DeviceInfo(1, "test", 7, api.Source);
+        };
+
+        runner.RequestVerify();
+        await retry.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(elapsed.Elapsed >= TimeSpan.FromSeconds(14.5));
+        Assert.Null(runner.Preview);
+        Assert.False(restored.Task.IsCompleted);
+        complete.SetResult();
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotSame(old, runner.Preview);
+        Assert.NotNull(runner.Preview);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task RoutineFailureKeepsTheSamePreviewAndNormalPollingInterval()
+    {
+        api.Source = new(3, Directory.CreateDirectory(Path.Combine(Root, "images")).FullName, "PAUSED", 0);
+        var next = Signal();
+        int calls = 0;
+        api.Me = async token =>
+        {
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: break;
+                case 2: throw new HttpRequestException("offline");
+                default:
+                    next.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    break;
+            }
+            return new DeviceInfo(1, "test", 7, api.Source);
+        };
+        await using var runner = new SourceRunner(new(Core.Config.SiteKey.Dev, Root), new(1, "fixture", 7),
+            api, api, meInterval: TimeSpan.FromMilliseconds(200));
+        await runner.StartAsync();
+        var old = Assert.IsType<Core.Preview.PreviewSource>(runner.Preview);
+        await next.Task.WaitAsync(TimeSpan.FromSeconds(5)); // A 15 second retry here would miss this poll.
+        Assert.Same(old, runner.Preview);
+        Assert.Equal(3, calls);
+    }
+
     [Fact] public async Task ExplicitRequestAlsoWakesInitialNetworkBackoff()
     {
         api.Me = _ => throw new HttpRequestException();

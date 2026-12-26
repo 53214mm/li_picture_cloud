@@ -174,6 +174,69 @@ public class LocalImageChannelTests : TempFolder, IAsyncLifetime
         Assert.False(File.Exists(paths.ThumbFile(7,41)));
     }
 
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task ImmediateReplyCannotOvertakeSuspensionDuringAnOldDelivery(bool stop)
+    {
+        var api = new FakeDevice { Source = new(3, folder, "PAUSED", 0) };
+        await using var runner = new SourceRunner(paths, device, api, api);
+        await runner.StartAsync();
+        var live = new LocalImageChannel(document, accounts, () => runner.Preview, paths, maker);
+        var old = Assert.IsType<PreviewSource>(runner.Preview);
+        var delivering = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstWasSuspension = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limit = TimeSpan.FromSeconds(5);
+        int checks = 0;
+        api.Me = _ =>
+        {
+            Interlocked.Increment(ref checks);
+            return Task.FromResult(new Core.Api.DeviceInfo(1, "test", 7, api.Source));
+        };
+        runner.Changed += () =>
+        {
+            var current = runner.Preview;
+            if (current == old) return;
+            firstWasSuspension.TrySetResult(current == null);
+            if (current != null) restored.TrySetResult();
+        };
+
+        // A real delivery holds the previous capability until the consumer returns.
+        using var release = new ManualResetEventSlim();
+        var read = Task.Run(() => live.HandleAsync(Request(), response =>
+        {
+            delivering.TrySetResult(response.Status);
+            if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+        }, default));
+        Task verify = Task.CompletedTask;
+        try
+        {
+            Assert.Equal(200, await delivering.Task.WaitAsync(limit));
+            verify = Task.Run(runner.RequestVerify);
+            Assert.True(await firstWasSuspension.Task.WaitAsync(limit));
+            // A second request must coalesce without blocking on the in-progress delivery.
+            await Task.Run(runner.RequestVerify).WaitAsync(limit);
+            Assert.Null(runner.Preview);
+            if (stop) await Task.Run(runner.Stop).WaitAsync(limit);
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(read, verify).WaitAsync(limit);
+        }
+        if (stop)
+        {
+            Assert.False(restored.Task.IsCompleted);
+            Assert.Null(runner.Preview);
+            Assert.Equal(0, checks);
+            return;
+        }
+        await restored.Task.WaitAsync(limit);
+        Assert.Equal(1, checks);
+        Assert.Equal("PAUSED", runner.Status);
+        Assert.NotNull(runner.Preview);
+        Assert.NotSame(old, runner.Preview);
+    }
+
     [Fact] public async Task RecheckRejectsInFlightAndQueuedThumbnailsEvenAfterFreshSuccess()
     {
         var api = new FakeDevice { Source = new(3, folder, "PAUSED", 0) };
