@@ -12,8 +12,8 @@ const extension = await read('router/desktopRoutes.js')
 const extraUrl = moduleUrl(extension
   .replace("from 'vue'", `from '${import.meta.resolve('vue')}'`)
   .replace("from '@/integrations/desktopSession'", `from '${moduleUrl('export const useDesktopSession = () => ({})')}'`))
-const { buildDesktopRoutes } = await import(extraUrl)
-const keys = ['devices', 'folders']
+const { buildDesktopRoutes, desktopLinks } = await import(extraUrl)
+const keys = ['devices', 'folders', 'download']
 const descriptions = keys.map(key => ({ key, load: async () => ({ render: () => null }),
   meta: { requiresAuth: false }, alias: '/unsafe', redirect: '/login' }))
 
@@ -59,7 +59,12 @@ for (const companion of [false, true]) {
       assert.equal(routeAccess(route.meta, { authBootstrapError: true }), 'auth-error')
     }
     const records = router.getRoutes()
-    assert.equal(records.length, web.getRoutes().length + 2)
+    assert.equal(records.length, web.getRoutes().length + 3)
+    assert.equal(router.resolve('/desktop/download').meta.title, 'Windows 桌面端')
+    assert.deepEqual(desktopLinks(router, { canManageDevices: true, canUseLocal: true }).map(p => p.key),
+      ['devices', 'folders'])
+    assert.deepEqual(desktopLinks(router, { canManageDevices: true }).map(p => p.key), ['devices'])
+    assert.deepEqual(desktopLinks(web, { canManageDevices: true, canUseLocal: true }), [])
     assert.equal(new Set(records.map(r => r.name)).size, records.length)
     assert.equal(new Set(records.map(r => r.path.toLowerCase())).size, records.length)
     for (const r of web.getRoutes()) assert.deepEqual(router.resolve({ name: r.name, params:
@@ -67,7 +72,7 @@ for (const companion of [false, true]) {
     assert.equal(router.resolve('/unsafe').name, 'unavailable')
     assert.equal(router.resolve('/picture/501').meta.layout, 'adaptive')
     assert.equal(router.resolve('/admin/users').meta.requiresAdmin, true)
-    for (const path of ['/desktop/devices?mode=1&n=2#tab', '/desktop/folders', '/space/my', '/recall',
+    for (const path of ['/desktop/devices?mode=1&n=2#tab', '/desktop/folders', '/desktop/download?from=devices&v=2#win', '/space/my', '/recall',
       '/document/901?page=4', '/document/901/read?block=7&at=0&len=2',
       '/document/901/read?block=8&at=-3&len=6', '/document/901/read?block=9']) {
       user.isLoggedIn = false
@@ -91,11 +96,12 @@ test('无效描述或路由冲突整批拒绝，不改已有路由', t => {
     [[], {}], [[], [...descriptions, descriptions[0]]], [[], [...descriptions, null]],
     [[], [{ key: 'folders', load: 1 }]], [[], [{ ...descriptions[0], key: 'unknown' }]],
     [[{ name: 'desktop-devices', path: '/' }], descriptions],
-    [[{ name: 'other', path: '/DESKTOP/Folders/' }], descriptions]
+    [[{ name: 'other', path: '/DESKTOP/Folders/' }], descriptions],
+    [[{ name: 'other', path: '/desktop/DOWNLOAD/' }], descriptions]
   ]) {
     const before = globalThis.structuredClone(existing)
     assert.deepEqual(buildDesktopRoutes(existing, batch), [])
     assert.deepEqual(existing, before)
   }
-  assert.equal(log.mock.calls.length, 7)
+  assert.equal(log.mock.calls.length, 8)
 })

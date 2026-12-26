@@ -230,3 +230,134 @@ test('预先收到但尚未显示的卡片属于点继续看后的新段', async
   await c.loadMore()
   assert.deepEqual(c.state.many.items.map(item => item.batch), [...Array(12).fill(1), 2, 2, 2])
 })
+
+const firstKeep = { assetId: '9223372036854775806', rev: '9223372036854775807' }
+const otherKeep = { assetId: '9223372036854775807', rev: '9223372036854775806' }
+
+test('W0 收藏按查询共享，缺字段沿用，空数组清空，切视图和翻页不重建查询', async () => {
+  const calls = []
+  const c = createRecallSearchController({ api: {
+    create(query) { calls.push(query); return { searchId: 's', view: 'one' } },
+    get(id, view, cursor) {
+      calls.push([id, view, cursor])
+      if (view === 'one') return { done: true, items: [], kept: [firstKeep, otherKeep] }
+      if (!cursor) return { items: rows(1, 12), done: true, hasMore: true, nextCursor: 16, shownCount: 12 }
+      return { items: rows(17, 3), done: true, kept: [], shownCount: 15 }
+    }
+  } })
+  await c.search('示例')
+  assert.deepEqual(c.state.kept, [firstKeep, otherKeep])
+  c.dropKept(Number(firstKeep.assetId))
+  assert.deepEqual(c.state.kept, [firstKeep, otherKeep])
+  c.dropKept(firstKeep.assetId)
+  assert.deepEqual(c.state.kept, [otherKeep])
+  await c.switchView('many')
+  assert.deepEqual(c.state.kept, [otherKeep])
+  await c.loadMore()
+  assert.deepEqual(c.state.kept, [])
+  await c.switchView('one')
+  assert.deepEqual(c.state.kept, [])
+  assert.deepEqual(calls, ['示例', ['s', 'one', 0], ['s', 'many', 0], ['s', 'many', 16]])
+})
+
+test('W0 取消时未完成的 GET 仍可补齐普通卡，但不回填旧收藏，后续读取可更新', async () => {
+  const timer = fakeTimer(), late = Promise.withResolvers()
+  let calls = 0
+  const c = createRecallSearchController({ timer, api: {
+    create: () => ({ searchId: 's', view: 'one' }),
+    get: () => [
+      { done: false, kept: [firstKeep, otherKeep] },
+      late.promise,
+      { done: true, kept: [firstKeep] }
+    ][calls++]
+  } })
+  await c.search('合成示例')
+  assert.deepEqual(c.state.kept, [firstKeep, otherKeep])
+  const waiting = timer.queue.shift().fn()
+  c.dropKept(firstKeep.assetId)
+  late.resolve({ done: true, kept: [firstKeep, otherKeep], items: rows(1, 2) })
+  await waiting
+  assert.deepEqual(c.state.one.items, rows(1, 2))
+  assert.deepEqual(c.state.kept, [otherKeep])
+  await c.switchView('many')
+  assert.deepEqual(c.state.kept, [firstKeep])
+  c.reset()
+  assert.deepEqual(c.state.kept, [])
+})
+
+test('W0 前缀重建逐页核对收藏和查询代次，新查询立即清空并拒收迟到结果', async () => {
+  const late = Promise.withResolvers(), started = Promise.withResolvers()
+  const create = Promise.withResolvers(), series = []
+  const c = createRecallSearchController({ pageSize: 2, api: {
+    create: q => q === '新' ? create.promise : { searchId: q, view: 'many' },
+    get(id, view, cursor) {
+      series.push([id, view, cursor])
+      if (id === '新') return { done: true, kept: [firstKeep], items: [] }
+      if (series.length === 1) return { done: true, items: rows(1, 2), kept: [firstKeep], hasMore: true }
+      if (cursor === 2) return { done: true, items: rows(3, 2), shownCount: 3 }
+      if (!cursor) return { done: true, items: rows(2, 2), nextCursor: 3, hasMore: true, kept: [otherKeep] }
+      started.resolve()
+      return late.promise
+    }
+  } })
+  await c.search('旧')
+  const waiting = c.loadMore()
+  await started.promise
+  assert.deepEqual(c.state.kept, [otherKeep])
+  const fresh = c.search('新')
+  assert.deepEqual(c.state.kept, [])
+  create.resolve({ searchId: '新', view: 'one' })
+  await fresh
+  late.resolve({ done: true, items: rows(4, 2), kept: [] })
+  await waiting
+  assert.deepEqual(c.state.kept, [firstKeep])
+  assert.deepEqual(c.state.many.items, [])
+  assert.deepEqual(series, [['旧', 'many', 0], ['旧', 'many', 2], ['旧', 'many', 0], ['旧', 'many', 3], ['新', 'one', 0]])
+})
+
+for (const step of ['重建首屏不符', '重建续页被打断', '重建续页超时']) {
+  test('W0-R1 ' + step + ' 不复用未核实的游标、计数或收藏', async () => {
+    const calls = [], deferred = Promise.withResolvers(), waiting = Promise.withResolvers()
+    const c = createRecallSearchController({ pageSize: 2, api: {
+      create: () => ({ searchId: 's', view: 'many' }),
+      get(_, view, cursor) {
+        calls.push([view, cursor])
+        if (view === 'one') return { done: true, items: rows(4, 1) }
+        if (calls.length === 1) return { done: true, items: rows(1, 2), shownCount: 2, kept: [firstKeep], hasMore: true }
+        if (cursor === 2) return { done: true, items: rows(3, 2), shownCount: 3, nextCursor: 4 }
+        if (calls.length === 3) return { done: true, items: rows(2, 2), kept: [otherKeep],
+          shownCount: step === '重建首屏不符' ? 1 : 2, nextCursor: 3, hasMore: true }
+        if (calls.length === 4) { waiting.resolve(); return deferred.promise }
+        return { done: true, items: rows(4, 2), shownCount: 2, nextCursor: 5 }
+      }
+    } })
+    await c.search('同一查询')
+    const second = c.loadMore()
+    if (step === '重建首屏不符') {
+      deferred.resolve({ done: true, items: [], shownCount: 2 })
+      await second
+      assert.match(c.state.errorText, /重新查找/)
+      assert.deepEqual(calls, [['many', 0], ['many', 2], ['many', 0]])
+    } else {
+      await waiting.promise
+      if (step === '重建续页被打断') {
+        await c.switchView('one')
+        deferred.resolve({ done: true, items: rows(4, 2), shownCount: 4, kept: [firstKeep] })
+        await second
+      } else {
+        deferred.reject(new Error('重建超时'))
+        await second
+        assert.match(c.state.errorText, /重建超时/)
+        assert.deepEqual(c.state.kept, [])
+        await c.switchView('one')
+      }
+      assert.equal(c.state.many.done, false)
+      assert.equal(c.state.many.total, null)
+      assert.deepEqual(c.state.many.items, [])
+      await c.switchView('many')
+      assert.deepEqual(calls, [['many', 0], ['many', 2], ['many', 0], ['many', 3], ['one', 0], ['many', 0]])
+      assert.deepEqual(c.state.many.items.map(it => it.assetId), [4, 5])
+    }
+    assert.deepEqual(c.state.kept, [])
+  })
+}

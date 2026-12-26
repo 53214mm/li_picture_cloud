@@ -4,7 +4,8 @@ import { useDesktopSession } from '@/integrations/desktopSession'
 const unavailable = defineAsyncComponent(() => import('@/views/UnavailableView.vue'))
 const pages = [
   { key: 'devices', name: 'desktop-devices', path: '/desktop/devices', title: '设备', access: 'canManageDevices' },
-  { key: 'folders', name: 'desktop-folders', path: '/desktop/folders', title: '本机文件夹', access: 'canUseLocal' }
+  { key: 'folders', name: 'desktop-folders', path: '/desktop/folders', title: '本机文件夹', access: 'canUseLocal' },
+  { key: 'download', name: 'desktop-download', path: '/desktop/download', title: 'Windows 桌面端', access: 'canManageDevices', link: false }
 ]
 
 function protectedPage(page, load) {
@@ -45,7 +46,7 @@ export function buildDesktopRoutes(existing, descriptions) {
 }
 
 export function desktopLinks(router, session) {
-  return pages.filter(page => router.hasRoute(page.name)
+  return pages.filter(page => page.link !== false && router.hasRoute(page.name)
     && router.resolve({ name: page.name }).path === page.path
     && router.resolve(page.path).name === page.name
     && session[page.access])

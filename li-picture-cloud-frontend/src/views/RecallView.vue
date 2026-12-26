@@ -15,15 +15,19 @@
               :aria-selected="state.view === tab.value" aria-controls="recall-results"
               @click="switchView(tab.value)">{{ tab.label }}</button>
     </div>
-    <section id="recall-results" :key="sessionKey" role="tabpanel" :aria-labelledby="state.view ? 'tab-' + state.view : undefined"
+    <section id="recall-results" :key="desktopResults?.key ?? sessionKey" role="tabpanel" :aria-labelledby="state.view ? 'tab-' + state.view : undefined"
              aria-live="polite" aria-atomic="false">
+      <component :is="recallParts.Hint" v-if="canUseLocal && recallParts.Hint" :platform-hint="state.scopeHint" />
+      <p v-if="accessChanged" role="status">授权有变化，请重新查找。</p>
       <p v-if="state.scopeHint">{{ state.scopeHint }}</p>
       <p v-if="state.phase === 'error'" role="alert">{{ state.errorText }}</p>
       <p v-else-if="state.view === 'many' && !part.done">绫页还在找…</p>
       <p v-else-if="state.phase === 'searching'">绫页正在找…</p>
       <p v-if="state.view === 'many' && countLabel">{{ countLabel }}</p>
-      <h2 v-if="part.phase === 'empty'">没有找到</h2>
-      <p v-if="part.note && !(part.phase === 'empty' && part.note === '没有找到')">{{ part.note }}</p>
+      <component :is="recallParts.Kept" v-if="desktopResults && recallParts.Kept" :items="kept"
+                 :search-id="state.searchId" :query="state.query" @removed="desktopResults.removed" />
+      <h2 v-if="part.phase === 'empty' && !kept.length">没有找到</h2>
+      <p v-if="part.note && !(part.note === '没有找到' && (part.phase === 'empty' || kept.length))">{{ part.note }}</p>
       <div v-for="batch in batches" :key="batch.batch" class="recall-batch">
         <h2 v-if="batch.title" class="batch-title">{{ batch.title }}</h2>
         <div v-for="group in batch.groups" :key="`${batch.batch}-${group.key}`">
@@ -67,6 +71,13 @@
                 </ul>
                 <small v-if="item.morePages" class="text-more">{{ item.sections[0]?.exact ? `另已定位 ${item.morePages} 处` : `另有 ${item.morePages} 段可能相关` }}</small>
               </template>
+              <template v-else-if="item.kind === 'IMAGE' && item.origin === 'DEVICE' && pickRecallApi">
+                <component :is="recallParts.Image" v-if="desktopResults && recallParts.Image" :item="item" />
+                <template v-else>
+                  <h2>{{ item.fileName || '本机截图' }}</h2>
+                  <p>回来源电脑查看</p>
+                </template>
+              </template>
               <RecallImage v-else-if="item.kind === 'IMAGE'" :item="item" />
               <small>
                 <template v-if="item.origin === 'DEVICE'">本机截图 · {{ item.deviceName || '来源电脑' }}</template>
@@ -74,6 +85,8 @@
                 · {{ formatDate(item.capturedAt) }}
               </small>
               <p v-if="item.reason">绫页：{{ item.reason }}</p>
+              <component :is="recallParts.Actions" v-if="desktopResults && recallParts.Actions && item.kind === 'IMAGE'"
+                         :item="item" :search-id="state.searchId" :query="state.query" />
             </article>
           </div>
         </div>
@@ -84,11 +97,13 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { RouterLink, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { consumeWorkspaceRecall } from '@/utils/workspaceRecallIntent'
+import { exactEntityId } from '@/utils/entityId'
+import { pickRecallApi, recallParts, resultsEpoch } from '@/integrations/desktop'
 import { useDesktopSession } from '@/integrations/desktopSession'
 import RecallImage from '@/components/recall/RecallImage.vue'
 import { createRecallSearch, getRecallSearch } from '@/api/recall'
@@ -101,21 +116,70 @@ import { formatDate } from '@/utils/date'
 const query = ref('')
 const input = ref(null)
 const tabs = [{ value: 'one', label: '找一张' }, { value: 'many', label: '看同类' }]
-const { sessionKey } = storeToRefs(useDesktopSession())
-const { state, search, switchView, loadMore, reset, dispose } = createRecallSearchController({ api: { create: createRecallSearch, get: getRecallSearch } })
+const { sessionKey, canUseLocal } = storeToRefs(useDesktopSession())
+const accessChanged = ref(false)
+const desktopQuery = shallowRef(null)
+// 仅在创建时选一次。未绑定走网页，查询中途就绪也不升级，已发的桌面请求失败不补发。
+const { state, search, switchView, loadMore, reset, dispose, dropKept } = createRecallSearchController({ api: {
+  create(text) {
+    const api = canUseLocal.value && pickRecallApi?.()
+    if (typeof api?.create !== 'function' || typeof api.get !== 'function') return createRecallSearch(text)
+    desktopQuery.value = api
+    return api.create(text)
+  },
+  async get(...args) {
+    if (desktopQuery.value) return desktopQuery.value.get(...args)
+    const page = await getRecallSearch(...args)
+    return page.kept ? { ...page, kept: undefined } : page
+  }
+} })
+function invalidateResults() {
+  if (!state.query) return
+  desktopQuery.value = null
+  reset()
+  accessChanged.value = true
+}
 watch(sessionKey, () => {
   query.value = ''
+  accessChanged.value = false
+  desktopQuery.value = null
   reset()
 }, { flush: 'sync' })
+watch(resultsEpoch, invalidateResults, { flush: 'sync' })
+watch(canUseLocal, ready => {
+  if (!ready && desktopQuery.value) invalidateResults()
+}, { flush: 'sync' })
 const part = computed(() => state.view === 'many' ? state.many : state.one)
+// 重建时仍保留原 searchId，但必须卸载旧组件及其弹窗，旧回调不能作用于重建后的同一素材。
+const desktopResults = computed(() => {
+  if (!canUseLocal.value || !desktopQuery.value || !state.searchId || state.rechecking) return null
+  const current = {
+    key: Symbol(),
+    removed(id) { if (desktopResults.value === current) dropKept(id) }
+  }
+  return current
+})
+const kept = computed(() => desktopResults.value && recallParts.Kept ? state.kept : [])
+// 去重只影响当前画面。计数、分批和游标仍取原始普通结果。
+const shown = computed(() => {
+  if (!kept.value.length) return part.value.items
+  const ids = new Set(kept.value.map(item => exactEntityId(item.assetId)).filter(Boolean))
+  return part.value.items.filter(item => !ids.has(exactEntityId(item.assetId)))
+})
 const countLabel = computed(() => countText({
   shown: part.value.items.length,
   total: part.value.total,
   items: part.value.items
 }))
-const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(part.value.items)
-  : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: part.value.items }] }])
-function submit() { if (query.value.trim()) search(query.value.trim()) }
+const batches = computed(() => state.view === 'many' ? groupByBatchAndDay(shown.value)
+  : [{ batch: 1, title: '', groups: [{ key: 'one', label: '', items: shown.value }] }])
+function submit() {
+  const text = query.value.trim()
+  if (!text) return
+  accessChanged.value = false
+  desktopQuery.value = null
+  search(text)
+}
 const router = useRouter(), user = useUserStore()
 onMounted(() => {
   input.value?.focus()
