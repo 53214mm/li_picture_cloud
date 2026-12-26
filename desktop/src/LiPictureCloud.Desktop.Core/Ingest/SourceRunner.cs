@@ -1,5 +1,6 @@
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Api;
+using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Preview;
 
 namespace LiPictureCloud.Desktop.Core.Ingest;
@@ -32,6 +33,18 @@ public sealed class SourceRunner(LocalPaths paths, DeviceCredential credential, 
     public IndexCounts Counts => db?.Counts() ?? new(0, 0, 0);
     public event Action? Changed;
     public event Action? DeviceRevoked;
+
+    public FailureList ListFailures()
+    {
+        if (db is not { } index || Stopped || refresh) throw new BridgeError("SOURCE_NOT_ACTIVE");
+        try
+        {
+            var list = index.ListFailures();
+            if (db == index && !Stopped && !refresh) return list;
+        }
+        catch (InvalidOperationException) when (db != index || Stopped || refresh) { }
+        throw new BridgeError("SOURCE_NOT_ACTIVE");
+    }
 
     public int RetryFailed() => db?.RetryFailed() ?? 0;
     private volatile PreviewSource? preview;

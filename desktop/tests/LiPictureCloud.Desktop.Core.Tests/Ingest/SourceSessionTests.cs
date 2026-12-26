@@ -39,6 +39,32 @@ public class SourceSessionTests : TempFolder, IAsyncLifetime
 
     public async Task DisposeAsync() { session.Dispose(); await session.Settled; }
 
+    [Theory, InlineData("switch"), InlineData("expired"), InlineData("remove"), InlineData("stop")]
+    public async Task FailuresRequireTheCurrentVerifiedSource(string transition)
+    {
+        Assert.Empty(controls.ListFailures().Items);
+        switch (transition)
+        {
+            case "switch": await accounts.RefreshAsync(() => Task.FromResult(new AccountState(8)), "login"); break;
+            case "expired": await accounts.RefreshAsync(() => Task.FromResult(new AccountState(null))); break;
+            case "remove": await controls.RemoveSourceAsync(); break;
+            case "stop": session.Current!.Stop(); break;
+        }
+        await session.Settled;
+        Assert.Equal("SOURCE_NOT_ACTIVE", Assert.Throws<BridgeError>(() => controls.ListFailures()).Code);
+    }
+
+    [Fact] public async Task FailureListIsHiddenBeforeTheAccountProbeReturns()
+    {
+        var probe = new TaskCompletionSource<AccountState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = accounts.RefreshAsync(() => probe.Task, "login");
+        Assert.Equal("SOURCE_NOT_ACTIVE", Assert.Throws<BridgeError>(() => controls.ListFailures()).Code);
+        probe.SetResult(new AccountState(7));
+        await refresh;
+        await session.Settled;
+        Assert.Empty(controls.ListFailures().Items);
+    }
+
     [Fact] public async Task RemoveSourceClearsLocalButKeepsCredential()
     {
         await controls.RemoveSourceAsync();

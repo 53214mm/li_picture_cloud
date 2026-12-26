@@ -324,11 +324,36 @@ public sealed class LocalIndex : IDisposable
         else Changed?.Invoke();
     }
 
+    // Lost upload replies without a surviving copy belong to PendingHashes, not manual retries.
+    private const string FailedWithFile = """
+        state='failed' AND EXISTS (SELECT 1 FROM file WHERE file.hash=content.hash)
+        """;
+    private const string Retryable = "last_error NOT IN ('BAD_UPLOAD','MODEL_REJECTED','TOO_LARGE','DECODE_ERROR')";
+
+    public FailureList ListFailures()
+    {
+        (int Total, int Retryable) counts;
+        List<(string Path, string Code, bool Retryable)> rows;
+        lock (sync)
+        {
+            using var snapshot = connection.BeginTransaction(deferred: true);
+            counts = Query($"""
+                SELECT count(*), count(*) FILTER(WHERE {Retryable}) FROM content WHERE {FailedWithFile}
+                """, r => (r.GetInt32(0), r.GetInt32(1))).Single();
+            rows = Query($"""
+                SELECT (SELECT min(path) FROM file WHERE file.hash=content.hash), last_error, {Retryable}
+                FROM content WHERE {FailedWithFile} ORDER BY captured_at DESC, hash LIMIT 200
+                """, r => (r.GetString(0), r.GetString(1), r.GetBoolean(2)));
+            snapshot.Commit();
+        }
+        return FailureList.Create(counts.Total, counts.Retryable, rows);
+    }
+
     public int RetryFailed()
     {
-        int count = Exec("""
+        int count = Exec($"""
             UPDATE content SET state='pending', attempts=0, last_error=NULL, next_attempt_at=0
-            WHERE state='failed' AND last_error NOT IN ('BAD_UPLOAD','MODEL_REJECTED','TOO_LARGE','DECODE_ERROR')
+            WHERE {FailedWithFile} AND {Retryable}
             """);
         if (count > 0) Changed?.Invoke();
         return count;

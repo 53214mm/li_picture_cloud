@@ -115,6 +115,11 @@ internal sealed class BridgeHost
                 return new { };
             });
             dispatcher.RegisterRequest("status", _ => Task.FromResult<object?>(controls.Status()));
+            dispatcher.RegisterRequest("listFailures", payload =>
+            {
+                RequireNoArguments(payload);
+                return Task.FromResult<object?>(controls.ListFailures());
+            });
             dispatcher.RegisterRequest("retryFailed", _ => Task.FromResult<object?>(new { count = controls.RetryFailed() }));
             foreach (var action in new[] { "pause", "resume" })
                 dispatcher.RegisterRequest(action, async _ =>
@@ -160,6 +165,13 @@ internal sealed class BridgeHost
         };
         web.WebMessageReceived += Receive;
         web.FrameCreated += ObserveFrame;
+    }
+
+    private static void RequireNoArguments(JsonElement payload)
+    {
+        if (payload.ValueKind == JsonValueKind.Undefined) return;
+        if (payload.ValueKind != JsonValueKind.Object || payload.EnumerateObject().Any())
+            throw new BridgeError("BAD_MESSAGE");
     }
 
     internal async Task RefreshAsync(string? change = null)

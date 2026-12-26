@@ -13,6 +13,7 @@ public interface ISourceControl
     bool Scanning { get; }
     long QuotaUntil { get; }
     bool OcrUnavailable { get; }
+    FailureList ListFailures();
     int RetryFailed();
     void Pause();
     void Resume();
@@ -45,6 +46,13 @@ public sealed class SourceControls(AccountCoordinator accounts, IDeviceClient ap
         return new(source.Status, source.Root, counts.Ready, counts.Pending, counts.Failed, source.Scanning,
             until > DateTimeOffset.UtcNow.ToUnixTimeSeconds() ? DateTimeOffset.FromUnixTimeSeconds(until) : null,
             source.OcrUnavailable);
+    }
+
+    public FailureList ListFailures()
+    {
+        if (Visible is not { } source) throw new BridgeError("SOURCE_NOT_ACTIVE");
+        var list = source.ListFailures();
+        return ReferenceEquals(source, Visible) ? list : throw new BridgeError("SOURCE_NOT_ACTIVE");
     }
 
     public int RetryFailed() => Visible?.RetryFailed() ?? throw new BridgeError("SOURCE_NOT_ACTIVE");

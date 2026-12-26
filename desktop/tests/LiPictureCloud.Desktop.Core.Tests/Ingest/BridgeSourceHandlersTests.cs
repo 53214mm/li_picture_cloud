@@ -204,6 +204,7 @@ public class BridgeSourceHandlersTests : TempFolder
         public bool Scanning => false;
         public long QuotaUntil => 0;
         public bool OcrUnavailable => false;
+        public FailureList ListFailures() => new(0, 0, []);
         public int RetryFailed() => 1;
         public void Pause() { api.Calls.Add("pause"); Status = "PAUSED"; }
         public void Resume() { api.Calls.Add("resume"); Status = "ACTIVE"; }
