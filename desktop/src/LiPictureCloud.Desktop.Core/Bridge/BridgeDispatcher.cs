@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Shell;
 
@@ -11,6 +12,10 @@ public sealed class BridgeDispatcher(NavigationPolicy policy, DesktopLog? log = 
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         AllowDuplicateProperties = false
+    };
+    private static readonly JsonSerializerOptions Envelope = new(Json)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
     public void Register(string type, Func<JsonElement, Task<object?>> handler) => handlers.Add(type, (false, handler));
@@ -25,7 +30,7 @@ public sealed class BridgeDispatcher(NavigationPolicy policy, DesktopLog? log = 
         }
 
         BridgeMessage? request;
-        try { request = JsonSerializer.Deserialize<BridgeMessage>(json, Json); }
+        try { request = JsonSerializer.Deserialize<BridgeMessage>(json, Envelope); }
         catch (JsonException) { return Reply(null, null, "BAD_MESSAGE"); }
         if (string.IsNullOrWhiteSpace(request?.Type))
             return Reply(request?.Id, null, "BAD_MESSAGE");

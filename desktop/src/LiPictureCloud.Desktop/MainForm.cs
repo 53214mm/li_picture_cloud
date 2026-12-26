@@ -6,6 +6,7 @@ using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Ingest;
+using LiPictureCloud.Desktop.Core.Recall;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -100,6 +101,7 @@ internal sealed class MainForm : Form
             PairingFlow? flow = null;
             SourceHandlers? folders = null;
             SourceControls? controls = null;
+            RecallGateway? gateway = null;
             if (knownSite)
             {
                 client = new PlatformClient(options.SiteOrigin);
@@ -113,11 +115,13 @@ internal sealed class MainForm : Form
                     if (enabled) autostart.Enable();
                     else autostart.Disable();
                 }, sources.Restart);
-                probe = new SessionProbe(client, async () =>
+                async Task<string> ReadCookies(string url)
                 {
-                    var cookies = await web.CookieManager.GetCookiesAsync(options.SiteOrigin + "/api/user/current");
+                    var cookies = await web.CookieManager.GetCookiesAsync(url);
                     return string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}"));
-                }, log);
+                }
+                probe = new SessionProbe(client, () => ReadCookies(options.SiteOrigin + "/api/user/current"), log);
+                gateway = new RecallGateway(accounts, client, ReadCookies, log);
                 using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("session-hook.js")!;
                 using var reader = new StreamReader(stream);
                 await web.AddScriptToExecuteOnDocumentCreatedAsync(reader.ReadToEnd()
@@ -126,7 +130,7 @@ internal sealed class MainForm : Form
             }
             preview = new PreviewHost(web,options.SiteOrigin,accounts,sources,paths);
             bridge = new BridgeHost(web, navigation, options, log, accounts, probe, flow, folders, controls,
-                lifetime.Token, recall, () => browser.Focus());
+                lifetime.Token, recall, () => browser.Focus(), gateway);
             if (sources != null)
             {
                 sources.Changed += bridge.MarkChanged;

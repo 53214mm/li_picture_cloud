@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using LiPictureCloud.Desktop.Core.Recall;
 
 namespace LiPictureCloud.Desktop.Core.Diagnostics;
 
@@ -9,7 +11,7 @@ public enum DesktopEvent
     AutostartFailed, AutostartEnabled, AutostartDisabled,
     MessageRejected, HandlerFailed, BridgeFailed, CredentialReadFailed,
     AccountStateFailed, SessionChanged, ProbeFailed, SessionVerified, SignedOut,
-    SessionExpiredBackgroundContinues, Paired, PairFailed
+    SessionExpiredBackgroundContinues, Paired, PairFailed, RecallFailed
 }
 
 public sealed class DesktopLog(string directory)
@@ -33,6 +35,9 @@ public sealed class DesktopLog(string directory)
 
     public void Write(DesktopEvent name) => Append(name, "");
     public void Failure(DesktopEvent name, Exception error) => Append(name, $" exception={error.GetType().Name}");
+
+    internal void RecallFailed(RecallOp operation, HttpStatusCode? status) =>
+        Append(DesktopEvent.RecallFailed, FormattableString.Invariant($" operation={operation} status={(int?)status ?? 0}"));
 
     public void Write(DesktopEvent name, string key, string value)
     {

@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using LiPictureCloud.Desktop.Core.Accounts;
 using LiPictureCloud.Desktop.Core.Ingest;
+using LiPictureCloud.Desktop.Core.Recall;
 
 namespace LiPictureCloud.Desktop.Core.Api;
 
@@ -26,11 +27,12 @@ public interface IDeviceClient
 
 public sealed record PlatformTimeouts(TimeSpan Normal, TimeSpan RemoveSource, TimeSpan Upload)
 {
+    public TimeSpan Recall { get; init; } = TimeSpan.FromSeconds(20);
     public static PlatformTimeouts Default { get; } =
         new(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120));
 }
 
-public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
+public sealed class PlatformClient : IPairingClient, IDeviceClient, IRecallClient, IDisposable
 {
     private readonly PlatformTimeouts limits;
     private readonly HttpClient http;
@@ -172,6 +174,36 @@ public sealed class PlatformClient : IPairingClient, IDeviceClient, IDisposable
         var result = (await SendAsync<Result>(request, token, limits.Upload)).Data;
         if (result.Status != "READY" || result.AssetId <= 0) throw new InvalidDataException();
         return result.AssetId;
+    }
+
+    public string RecallUrl(RecallCall call) => new Uri(http.BaseAddress!, call.Route).AbsoluteUri;
+
+    public async Task<RecallReply> SendRecallAsync(RecallCall call, string cookies, string deviceToken,
+        CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(call.Method, RecallUrl(call));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Add("Cookie", cookies);
+        request.Headers.Add("X-LPC-Device", deviceToken);
+        if (call.Body != null) request.Content = JsonContent.Create(call.Body);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(limits.Recall);
+        using var response = await http.SendAsync(request, deadline.Token);
+        PlatformApiException Invalid() => new(response.StatusCode, "INVALID_RESPONSE");
+        if ((int)response.StatusCode is >= 300 and < 400 ||
+            !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            throw Invalid();
+        try
+        {
+            var root = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: deadline.Token);
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("code", out var code) ||
+                code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out int number)) throw Invalid();
+            var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString() : null;
+            return new(response.StatusCode, number, message, root.TryGetProperty("data", out var data) ? data : null);
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { throw Invalid(); }
     }
 
     private async Task<(HttpStatusCode Status, T Data)> SendAsync<T>(HttpRequestMessage request,

@@ -5,6 +5,7 @@ using LiPictureCloud.Desktop.Core.Bridge;
 using LiPictureCloud.Desktop.Core.Config;
 using LiPictureCloud.Desktop.Core.Diagnostics;
 using LiPictureCloud.Desktop.Core.Ingest;
+using LiPictureCloud.Desktop.Core.Recall;
 using LiPictureCloud.Desktop.Core.Shell;
 using Microsoft.Web.WebView2.Core;
 
@@ -29,7 +30,8 @@ internal sealed class BridgeHost
 
     internal BridgeHost(CoreWebView2 web, NavigationPolicy policy, DesktopOptions options, DesktopLog log,
         AccountCoordinator? accounts, SessionProbe? probe, PairingFlow? flow, SourceHandlers? folders,
-        SourceControls? controls, CancellationToken lifetime, PendingSignal recall, Action focusBrowser)
+        SourceControls? controls, CancellationToken lifetime, PendingSignal recall, Action focusBrowser,
+        RecallGateway? gateway = null)
     {
         this.focusBrowser = focusBrowser;
         this.web = web;
@@ -63,6 +65,17 @@ internal sealed class BridgeHost
             await RefreshAsync(reason ?? "unknown");
             return null;
         });
+        if (gateway != null)
+        {
+            gateway.SessionInvalid += () => _ = RefreshAsync("unauthorized");
+            void Allow(string type, RecallOp op) => dispatcher.RegisterRequest(type, payload =>
+                gateway.InvokeAsync(RecallCall.Parse(op, payload), () => navigationId, lifetime));
+            Allow("recallCreate", RecallOp.Create);
+            Allow("recallGet", RecallOp.Get);
+            Allow("keepPut", RecallOp.KeepPut);
+            Allow("keepPatch", RecallOp.KeepPatch);
+            Allow("keepDelete", RecallOp.KeepDelete);
+        }
         if (flow != null) dispatcher.RegisterRequest("pair", async payload =>
         {
             PairingStart start;
@@ -228,7 +241,7 @@ internal sealed class BridgeHost
         {
             ulong document = navigationId;
             string? reply = await dispatcher.HandleAsync(e.Source, e.WebMessageAsJson);
-            if (reply != null && document == navigationId && policy.IsSiteOrigin(web.Source))
+            if (reply != null && !lifetime.IsCancellationRequested && document == navigationId && policy.IsSiteOrigin(web.Source))
                 web.PostWebMessageAsString(reply);
         }
         catch (Exception ex) { log.Failure(DesktopEvent.BridgeFailed, ex); }
