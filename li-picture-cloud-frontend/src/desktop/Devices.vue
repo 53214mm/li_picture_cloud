@@ -85,14 +85,14 @@ function open(device, trigger) {
   if (disposed || loading.value || target.value || !list.value?.includes(device)) return
   notice.value = ''
   target.value = { kind: 'device', id: device.id, name: device.name, trigger,
-    sourceId: device.source?.id ?? null, count: device.source?.readyCount ?? null }
+    sourceId: device.source?.id ?? null, count: device.source?.readyCount ?? null, sourceStatus: device.source?.status }
 }
 
-function removed(items, reload) {
-  const id = target.value.id
+function removed(items, reload, alreadyGone) {
+  const { id, name } = target.value
   target.value = null
   list.value = (items || list.value).filter(device => device.status === 'ACTIVE' && device.id !== id)
-  notice.value = '已移除设备，其他设备和云端副本不受影响。'
+  notice.value = alreadyGone ? '设备『' + name + '』已移除。' : '已移除设备，其他设备和云端副本不受影响。'
   if (reload) load()
 }
 

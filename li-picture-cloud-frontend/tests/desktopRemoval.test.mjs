@@ -30,7 +30,7 @@ async function devices(t, { item = remote, local = false, status = null, get, de
 test('folder removal uses the platform count and the complete local root, cancelling does not write', async t => {
   const page = await mountPage(t, { source: snapshot, respond: () => response(device) })
   await page.click(removeFolder)
-  for (const part of [root, '影响 23 张已整理图片', '未完成的整理任务也会停止', '本机原文件保留',
+  for (const part of [root, '当前已整理 23 张', '未完成的整理任务也会停止', '本机原文件保留',
     '平台删除识别文字、描述和检索记录', '收藏和备注', '备份从创建时起按保留期过期。'])
     assert.ok(page.root.content.includes(part), part)
   assert.doesNotMatch(page.root.content, /影响 41 张|30 天/)
@@ -87,11 +87,11 @@ test('changed folder id or count during confirmation needs fresh consent, even a
   await page.click(confirmFolder)
   assert.ok(!page.find(confirmFolder))
   await page.click('重新核对')
-  live = { ...live, readyCount: 24 }
+  live = { ...live, readyCount: 22 }
   await page.click(confirmFolder)
   assert.ok(!page.find(confirmFolder))
   await page.click('重新核对')
-  assert.match(page.root.content, /影响 24 张/)
+  assert.match(page.root.content, /当前已整理 22 张/)
   assert.deepEqual(page.messages, ['hello'])
 })
 
@@ -133,7 +133,7 @@ test('remote removal re-reads on open and submit and deletes only the exact id o
   const page = await devices(t, { del: () => waiting.promise })
   await page.open()
   assert.match(page.root.content, /设备离线时，重连后才会清除本机预览/)
-  assert.match(page.root.content, /影响 23 张已整理图片/)
+  assert.match(page.root.content, /当前已整理 23 张/)
   assert.ok(!page.root.content.includes(root))
   const send = page.find(confirmDevice).props.onClick
   send()
@@ -194,7 +194,7 @@ test('source with unknown count offers a fresh lookup, genuine zero is a count',
   assert.match(page.root.content, /影响张数待核对/)
   count = 0
   await page.click('重新核对')
-  assert.match(page.root.content, /影响 0 张已整理图片/)
+  assert.match(page.root.content, /当前已整理 0 张/)
   await page.click(confirmDevice)
   assert.equal(page.writes.length, 1)
 })
@@ -203,7 +203,7 @@ test('source or count changing on final read does not remove a populated device'
   let live = remote
   const page = await devices(t, { get: () => response(live) })
   await page.open()
-  for (const updated of [{ ...source, id: '9' }, { ...source, id: '9', readyCount: 24 }, null]) {
+  for (const updated of [{ ...source, id: '9' }, { ...source, id: '9', readyCount: 22 }, null]) {
     live = { ...remote, source: updated }
     await page.click(confirmDevice)
     assert.ok(!page.find(confirmDevice))
@@ -332,7 +332,7 @@ test('empty device confirmation describes unbinding the named device only', asyn
 test('a real source with zero ready images still discloses all deletion effects', async t => {
   const page = await devices(t, { item: withCount(0) })
   await page.open()
-  for (const text of ['移除设备并清除记录？', '影响 0 张已整理图片', '未完成的整理任务也会停止',
+  for (const text of ['移除设备并清除记录？', '当前已整理 0 张', '未完成的整理任务也会停止',
     '平台删除识别文字、描述和检索记录', '收藏和备注', '备份从创建时起按保留期过期。'])
     assert.ok(page.root.content.includes(text), text)
   assert.doesNotMatch(page.root.content, /没有已授权的文件夹/)
@@ -345,12 +345,12 @@ for (const [name, last, updated] of [
   ['missing count', () => response(withCount(null))],
   ['missing source field', () => response({ ...remote, source: undefined })],
   ['source id replaced', () => response({ ...remote, source: { ...source, id: '18', readyCount: 34 } }), true],
-  ['count 34 to 35', () => response(withCount(35)), true]
+  ['count 34 to 35', () => response(liveDevice(35, 'UNAVAILABLE')), true]
 ]) {
   test('final verification distinguishes ' + name + ' and demands a second confirmation', async t => {
     const page = await devices(t, { get: n => n === 3 ? last() : response(withCount(n > 3 ? 35 : 34)) })
     await page.open()
-    assert.match(page.root.content, /影响 34 张/)
+    assert.match(page.root.content, /当前已整理 34 张/)
     await page.find(confirmDevice).props.onClick()
     await flush()
     assert.ok(page.root.content.includes(updated ? changed : unverified), page.root.content)
@@ -358,7 +358,7 @@ for (const [name, last, updated] of [
     assert.ok(!page.find(confirmDevice))
     assert.deepEqual(page.writes, [])
     await page.click('重新核对')
-    assert.match(page.root.content, /影响 35 张/)
+    assert.match(page.root.content, /当前已整理 35 张/)
     assert.deepEqual(page.writes, [])
     await page.click(confirmDevice)
     assert.deepEqual(page.writes, ['/devices/' + remote.id])
@@ -469,3 +469,112 @@ test('a business NOT_FOUND is definite, always refreshes and never sends a secon
   assert.equal(page.requests.filter(x => x === 'get').length, 4)
   assert.ok(!page.find('移除设备 旧电脑'))
 })
+
+test('a missing list status needs another check before offering the same count', async t => {
+  const page = await devices(t, { get: n => response(liveDevice(34, n === 1 ? 'UNKNOWN' : 'ACTIVE')) })
+  await page.open()
+  assert.ok(!page.find(confirmDevice))
+  await page.click('重新核对')
+  assert.ok(page.find(confirmDevice))
+  assert.deepEqual(page.writes, [])
+})
+
+const liveDevice = (n, status = 'ACTIVE', row = remote) =>
+  ({ ...row, source: { ...source, readyCount: n, status } })
+
+test('continuous growth from list to first and final verification needs one explicit confirmation', async t => {
+  const page = await devices(t, { get: n => response(liveDevice(32 + n)) })
+  await page.open()
+  assert.match(page.root.content, /当前已整理 34 张。移除前张数可能增加，届时会清除该来源的全部整理记录。/)
+  assert.deepEqual(page.writes, [])
+  await page.click(confirmDevice)
+  assert.deepEqual(page.writes, ['/devices/' + remote.id])
+})
+
+test('an active folder can grow between confirmation and writing', async t => {
+  let n = 33
+  const page = await mountPage(t, {
+    source: snapshot, respond: () => response(liveDevice(++n, 'ACTIVE', device)),
+    handle(type) { if (type === 'removeSource') return {} }
+  })
+  await page.click(removeFolder)
+  assert.match(page.root.content, /当前已整理 34 张。移除前张数可能增加/)
+  await page.click(confirmFolder)
+  assert.deepEqual(page.messages, ['hello', 'removeSource'])
+})
+
+for (const phase of ['open', 'confirm']) {
+  for (const [why, before, after] of [
+    ['decrease', liveDevice(34), liveDevice(33)],
+    ['was offline', liveDevice(34, 'UNAVAILABLE'), liveDevice(35)],
+    ['now paused', liveDevice(34), liveDevice(35, 'PAUSED')],
+    ['unverified', liveDevice(34, phase === 'open' ? 'UNKNOWN' : 'ACTIVE'), liveDevice(35, phase === 'open' ? 'ACTIVE' : 'UNKNOWN')],
+    ['unreadable', liveDevice(34), liveDevice(-1)],
+    ['replaced', liveDevice(34), { ...remote, source: { ...source, id: '11', readyCount: 35 } }]
+  ]) {
+    test('growth exception rejected on ' + phase + ': ' + why, async t => {
+      const page = await devices(t, { get: n => response(n <= (phase === 'open' ? 1 : 2) ? before : after) })
+      await page.open()
+      if (phase === 'confirm') await page.click(confirmDevice)
+      assert.ok(!page.find(confirmDevice))
+      assert.ok(page.find('重新核对'))
+      assert.deepEqual(page.writes, [])
+    })
+  }
+  for (const status of ['PAUSED', 'UNAVAILABLE']) {
+    test('local ' + status + ' blocks server growth on ' + phase, async t => {
+      const page = await devices(t, {
+        item: device, local: true, status: { ...snapshot, sourceStatus: status },
+        get: n => response(liveDevice(n <= (phase === 'open' ? 1 : 2) ? 34 : 35, 'ACTIVE', device))
+      })
+      await page.open()
+      assert.doesNotMatch(page.root.content, /移除前张数可能增加/)
+      if (phase === 'confirm') await page.click(confirmDevice)
+      assert.ok(!page.find(confirmDevice))
+      assert.deepEqual(page.writes, [])
+    })
+  }
+}
+
+for (const phase of ['open', 'check', 'confirm']) {
+  for (const local of [false, true]) {
+    for (const result of ['missing', 'revoked']) {
+      test([phase, local ? 'local' : 'other', result, 'retires only the target without deleting'].join(' '), async t => {
+        const item = local ? device : remote
+        const keep = { ...remote, id: '3', name: '另一台电脑', source: null }
+        const page = await devices(t, {
+          item, local, status: local ? snapshot : null,
+          get: n => {
+            if (n === 1 || (n === 2 && phase === 'confirm')) return response(item)
+            if (n === 2 && phase === 'check') throw new Error('unavailable')
+            return result === 'missing' ? response(keep) : response({ ...item, status: 'REVOKED' }, keep)
+          }
+        })
+        await page.open()
+        if (phase === 'check') await page.click('重新核对')
+        if (phase === 'confirm') await page.click(confirmDevice)
+        assert.ok(!page.find('取消'))
+        assert.ok(!page.find('移除设备 ' + item.name))
+        assert.ok(page.find('移除设备 ' + keep.name))
+        assert.ok(page.root.content.includes('设备『' + item.name + '』已移除。'))
+        assert.deepEqual(page.writes, [])
+        assert.deepEqual(page.messages, local ? ['hello', 'recheck'] : [])
+      })
+    }
+  }
+}
+
+for (const [label, payload] of [
+  ['incomplete list', { items: [], hasMore: true }],
+  ['conflicting target', [remote, { ...remote, status: 'REVOKED' }]],
+  ['duplicate elsewhere', [device, device]],
+  ['unknown status', [{ ...device, status: 'UNKNOWN' }]]
+]) {
+  test(label + ' cannot prove a target is gone', async t => {
+    const page = await devices(t, { get: n => n === 1 ? response(remote) : { status: 200, data: { code: 0, data: payload } } })
+    await page.open()
+    assert.ok(page.find('重新核对'))
+    assert.doesNotMatch(page.root.content, /已移除/)
+    assert.deepEqual(page.writes, [])
+  })
+}

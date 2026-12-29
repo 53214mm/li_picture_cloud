@@ -451,7 +451,7 @@ test('@on 暂停取消与确认、恢复、本机移除，键盘全程核对焦�
   const remove = button(page, removeLabel)
   await remove.press('Enter')
   await expect(button(page, '取消')).toBeFocused()
-  await expect(dialog).toContainText('影响 126 张已整理图片')
+  await expect(dialog).toContainText('当前已整理 126 张。移除前张数可能增加')
   await expect(dialog).toContainText(root)
   await expect(dialog).toContainText('备份从创建时起按保留期过期。')
   await capture(page, '19-移除文件夹', true)
@@ -670,3 +670,47 @@ test('@on F3 在设备页丢失一次 hello，锁住后拒收迟到回复，随�
   expect(await hostCalls(page)).toEqual(['hello', 'hello', 'hello'])
   expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
 })
+
+test('@on F1 同一授权连续增长，核对范围后只写一次', async ({ page, baseURL }) => {
+  const rows = [33, 34, 35].map(readyCount => [{ ...notebook,
+    source: { ...notebook.source, readyCount, status: 'ACTIVE' } }])
+  const receipt = await setup(page, baseURL, { browser: true, readings: rows, deleteId: notebook.id })
+  await page.goto('/desktop/devices')
+  await button(page, '移除设备 ' + notebook.name).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('当前已整理 34 张。移除前张数可能增加，届时会清除该来源的全部整理记录。')
+  await expect(dialog).toContainText('该来源的收藏和备注也会清除')
+  await focusVisible(button(page, '取消'))
+  await capture(page, 'F1-增长', true)
+  expect(receipt.deletions ?? 0).toBe(0)
+  await page.keyboard.press('Tab')
+  await focusVisible(button(page, '确认移除设备'))
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  expect(receipt.devices).toBe(3)
+  expect(receipt.deletions).toBe(1)
+  expect(await page.evaluate(() => !!globalThis.chrome?.webview)).toBe(false)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+for (const local of [false, true]) {
+  test('@on F2 设备已移除，更新列表并回焦标题 ' + (local ? '本机' : '异机'), async ({ page, baseURL }) => {
+    const item = local ? authorised : notebook
+    const readings = local ? [deviceRows, deviceRows, [notebook]] : [[item], [{ ...item, status: 'REVOKED' }]]
+    const receipt = await setup(page, baseURL, { browser: !local, source: progress, readings, deleteId: item.id })
+    await page.goto('/desktop/devices')
+    const remove = button(page, '移除设备 ' + item.name)
+    await remove.press('Enter')
+    if (local) await button(page, '确认移除设备').press('Enter')
+    await expect(page.getByText('设备『' + item.name + '』已移除。')).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(remove).toHaveCount(0)
+    if (!local) await expect(page.getByText('还没有绑定的设备')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '设备', exact: true })).toBeFocused()
+    await capture(page, 'F2-已移除-' + (local ? '本机' : '异机'), true)
+    expect(receipt.deletions ?? 0).toBe(0)
+    if (local) expect(await hostCalls(page)).toEqual(['hello', 'recheck'])
+    else expect(await page.evaluate(() => !!globalThis.chrome?.webview)).toBe(false)
+    expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+  })
+}

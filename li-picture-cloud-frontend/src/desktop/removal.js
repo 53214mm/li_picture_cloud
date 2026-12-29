@@ -9,12 +9,19 @@ const validSource = new Set(['ACTIVE', 'PAUSED', 'UNAVAILABLE'])
 
 // Only the device endpoint can report an explicitly empty device. Missing
 // fields, conflicting local data and unreadable counts cannot enable a write.
-function impact(device, folder, local) {
+function impact(device, folder, local, localActive) {
   if (!device || device.status !== 'ACTIVE') return null
   const source = device.source
   if (source === null) return folder || local?.hasSource ? null : { id: null, count: null }
   if (!validSource.has(source.status) || source.readyCount == null || source.matchesRoot === false) return null
-  return { id: source.id, count: source.readyCount }
+  return { id: source.id, count: source.readyCount, growth: source.status === 'ACTIVE' && localActive }
+}
+
+function compatible(before, after) {
+  if (before.id !== after.id) return false
+  if (before.id === null) return true // Both explicitly empty.
+  if (!Number.isSafeInteger(before.count) || before.count < 0) return false
+  return before.count === after.count || (before.growth && after.growth && after.count > before.count)
 }
 
 export function useRemoval({ target, link, session, cancel, success }) {
@@ -24,6 +31,11 @@ export function useRemoval({ target, link, session, cancel, success }) {
   const here = link.ready && link.paired && link.deviceId === target.id
   const local = here ? { id: target.id, root: link.status?.root, hasSource: !!link.status } : null
   const sourceEpoch = link.resultsEpoch.value
+  const localActive = () => !here || (!!local.root && link.status?.sourceStatus === 'ACTIVE')
+  const listed = {
+    id: target.sourceId, count: target.count,
+    growth: target.sourceStatus === 'ACTIVE' && localActive()
+  }
   const state = shallowReactive({ busy: false, reading: false, impact: null, message: '', check, confirm })
   let stopped = false
   let unknown = false
@@ -47,20 +59,21 @@ export function useRemoval({ target, link, session, cancel, success }) {
 
   async function read() {
     const items = await listDevices(local)
-    const matches = items.filter(device => device.id === target.id)
-    if (matches.length > 1) throw new Error('INVALID_RESPONSE')
-    const device = matches[0]
+    // Absence only counts on a complete, unambiguous list of the user's devices.
+    if (new Set(items.map(item => item.id)).size !== items.length ||
+        items.some(item => !['ACTIVE', 'REVOKED'].includes(item.status))) throw new Error('INVALID_RESPONSE')
+    const device = items.find(item => item.id === target.id)
     return {
       items, gone: !device || device.status === 'REVOKED' || (folder && device.source === null),
-      value: folder || device?.name === target.name ? impact(device, folder, local) : null
+      value: folder || device?.name === target.name ? impact(device, folder, local, localActive()) : null
     }
   }
 
   // A confirmed device DELETE also retires that binding if the folder vanished
   // during the write. A folder removal must never clear a replacement source.
-  function finish({ items, verify = true, reload = false } = {}) {
+  function finish({ items, verify = true, reload = false, alreadyGone = false } = {}) {
     if (folder ? !sameTarget() : !sameDevice()) return
-    if (!stopped) success(items, reload)
+    if (!stopped) success(items, reload, alreadyGone)
     stop()
     if (folder) link.removedFolder()
     else if (here) link.removedDevice(target.id, verify)
@@ -74,10 +87,16 @@ export function useRemoval({ target, link, session, cancel, success }) {
     try {
       const { value, gone, items } = await read()
       if (!active()) return
-      if (unknown && gone) return finish({ items, verify: false })
-      if (first && !folder && value && (target.sourceId !== value.id || target.count !== value.count)) {
-        state.message = target.sourceId === value.id && target.count == null ? unverified : changed
-        return
+      if (gone && (!folder || unknown)) return finish({ items, verify: !unknown, alreadyGone: !folder })
+      if (first && !folder && value) {
+        if (listed.id !== null && (listed.count == null || !validSource.has(target.sourceStatus))) {
+          state.message = unverified
+          return
+        }
+        if (!compatible(listed, value)) {
+          state.message = changed
+          return
+        }
       }
       state.impact = value
       if (unknown && value) state.message = '未收到移除结果，核对时授权仍在。请确认后再试。'
@@ -110,10 +129,12 @@ export function useRemoval({ target, link, session, cancel, success }) {
     state.message = ''
     const shown = state.impact
     try {
-      let current
-      try { current = (await read()).value } catch { /* Fail closed on unavailable evidence. */ }
+      let result
+      try { result = await read() } catch { /* Fail closed on unavailable evidence. */ }
       if (!active()) return
-      if (!current || shown.id !== current.id || shown.count !== current.count) {
+      if (!folder && result?.gone) return finish({ items: result.items, verify: !unknown, alreadyGone: true })
+      const current = result?.value
+      if (!current || !compatible(shown, current)) {
         state.impact = null
         state.message = current ? changed : unverified
         return

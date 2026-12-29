@@ -9,10 +9,11 @@
       <template v-if="state.reading">正在核对影响张数…</template>
       <template v-else-if="!state.impact">影响张数待核对</template>
       <template v-else-if="!hasSource">这台设备没有已授权的文件夹。将解除『{{ target.name }}』与当前账号的绑定。</template>
+      <template v-else-if="state.impact.growth">当前已整理 {{ state.impact.count.toLocaleString('zh-CN') }} 张。移除前张数可能增加，届时会清除该来源的全部整理记录。</template>
       <template v-else>影响 {{ state.impact.count.toLocaleString('zh-CN') }} 张已整理图片，未完成的整理任务也会停止。</template>
     </p>
     <ul class="dt-facts">
-      <li><strong>本机原文件保留。</strong>其他设备和独立上传的云副本不受影响。</li>
+      <li><strong>本机原文件保留。</strong><template v-if="state.impact?.growth">未完成的整理任务也会停止。</template>其他设备和独立上传的云副本不受影响。</li>
       <li v-if="hasSource">平台删除识别文字、描述和检索记录。该来源的收藏和备注也会清除。</li>
       <li v-if="folder">撤销文件夹授权并清除相应预览。这台电脑仍保留绑定。</li>
       <li v-else><template v-if="hasSource">撤销这台电脑的授权并清除相应预览。</template>设备离线时，重连后才会清除本机预览。</li>
@@ -41,7 +42,7 @@ const folder = target.kind === 'folder'
 const action = folder ? '移除文件夹' : '移除设备'
 const cancel = () => emit('cancel')
 const state = useRemoval({
-  target, link, session: useDesktopSession(), cancel, success: (items, reload) => emit('success', items, reload)
+  target, link, session: useDesktopSession(), cancel, success: (...args) => emit('success', ...args)
 })
 const hasSource = computed(() => folder || state.impact?.id != null)
 const dialog = ref(null)
