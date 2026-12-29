@@ -3,6 +3,7 @@ import { listDevices, removeDevice } from './devicesApi.js'
 import { uncertain } from './messages.js'
 
 const changed = '授权或影响张数已变化，请重新核对后再确认。'
+const unverified = '暂时无法核实授权或影响张数，请重新核对。'
 const failed = '这次没能移除，授权仍在。'
 const validSource = new Set(['ACTIVE', 'PAUSED', 'UNAVAILABLE'])
 
@@ -75,7 +76,7 @@ export function useRemoval({ target, link, session, cancel, success }) {
       if (!active()) return
       if (unknown && gone) return finish({ items, verify: false })
       if (first && !folder && value && (target.sourceId !== value.id || target.count !== value.count)) {
-        state.message = changed
+        state.message = target.sourceId === value.id && target.count == null ? unverified : changed
         return
       }
       state.impact = value
@@ -114,7 +115,7 @@ export function useRemoval({ target, link, session, cancel, success }) {
       if (!active()) return
       if (!current || shown.id !== current.id || shown.count !== current.count) {
         state.impact = null
-        state.message = changed
+        state.message = current ? changed : unverified
         return
       }
       try {

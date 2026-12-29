@@ -314,6 +314,78 @@ test('HTTP 408 during deletion is uncertain and never replayed', async t => {
   assert.ok(!page.find('移除设备 旧电脑'))
 })
 
+const withCount = readyCount => ({ ...remote, source: { ...source, readyCount } })
+const unverified = '暂时无法核实授权或影响张数，请重新核对。'
+const changed = '授权或影响张数已变化，请重新核对后再确认。'
+
+test('empty device confirmation describes unbinding the named device only', async t => {
+  const page = await devices(t, { item: { ...remote, source: null } })
+  await page.open()
+  for (const text of ['移除设备？', '这台设备没有已授权的文件夹', '将解除『旧电脑』与当前账号的绑定',
+    '本机原文件保留', '其他设备和独立上传的云副本不受影响', '设备离线时，重连后才会清除本机预览'])
+    assert.ok(page.root.content.includes(text), text)
+  assert.doesNotMatch(page.root.content, /该来源|清除记录|平台删除|收藏|备注|备份|影响 0 张|未完成的整理/)
+  await page.click('取消')
+  assert.deepEqual(page.writes, [])
+})
+
+test('a real source with zero ready images still discloses all deletion effects', async t => {
+  const page = await devices(t, { item: withCount(0) })
+  await page.open()
+  for (const text of ['移除设备并清除记录？', '影响 0 张已整理图片', '未完成的整理任务也会停止',
+    '平台删除识别文字、描述和检索记录', '收藏和备注', '备份从创建时起按保留期过期。'])
+    assert.ok(page.root.content.includes(text), text)
+  assert.doesNotMatch(page.root.content, /没有已授权的文件夹/)
+  await page.click('取消')
+  assert.deepEqual(page.writes, [])
+})
+
+for (const [name, last, updated] of [
+  ['read failure', () => Promise.reject(new Error('offline'))],
+  ['missing count', () => response(withCount(null))],
+  ['missing source field', () => response({ ...remote, source: undefined })],
+  ['source id replaced', () => response({ ...remote, source: { ...source, id: '18', readyCount: 34 } }), true],
+  ['count 34 to 35', () => response(withCount(35)), true]
+]) {
+  test('final verification distinguishes ' + name + ' and demands a second confirmation', async t => {
+    const page = await devices(t, { get: n => n === 3 ? last() : response(withCount(n > 3 ? 35 : 34)) })
+    await page.open()
+    assert.match(page.root.content, /影响 34 张/)
+    await page.find(confirmDevice).props.onClick()
+    await flush()
+    assert.ok(page.root.content.includes(updated ? changed : unverified), page.root.content)
+    assert.ok(!page.root.content.includes(updated ? unverified : changed))
+    assert.ok(!page.find(confirmDevice))
+    assert.deepEqual(page.writes, [])
+    await page.click('重新核对')
+    assert.match(page.root.content, /影响 35 张/)
+    assert.deepEqual(page.writes, [])
+    await page.click(confirmDevice)
+    assert.deepEqual(page.writes, ['/devices/' + remote.id])
+  })
+}
+
+test('an unavailable folder count at final check does not imply a change or remove anything', async t => {
+  let reads = 0
+  const page = await mountPage(t, {
+    source: snapshot, respond: () => response(++reads === 2 ? { ...device, source: { ...source, readyCount: null } } : device)
+  })
+  await page.click(removeFolder)
+  await page.click(confirmFolder)
+  assert.ok(page.root.content.includes(unverified))
+  assert.ok(!page.find(confirmFolder))
+  await page.click('重新核对')
+  assert.ok(page.find(confirmFolder))
+  assert.deepEqual(page.messages, ['hello'])
+})
+
+test('an unknown list count becoming known on opening is not evidence of a change', async t => {
+  const page = await devices(t, { get: n => response(withCount(n === 1 ? null : 34)) })
+  await page.open()
+  assert.ok(!page.root.content.includes(changed))
+  assert.deepEqual(page.writes, [])
+})
+
 test('device removed elsewhere must disappear while viewing its list', async t => {
   let gone = false
   const page = await devices(t, { item: device, local: true, status: snapshot, get: () => gone ? response() : response(device) })

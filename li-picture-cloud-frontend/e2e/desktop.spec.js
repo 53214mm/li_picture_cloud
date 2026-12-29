@@ -44,6 +44,7 @@ async function setup(page, baseURL, options = {}) {
     if (['POST /api/spaceUser/list/my', 'GET /api/space/list/level'].includes(key)) return ok([])
     if (key === 'GET /api/devices') {
       receipt.devices++
+      if (receipt.devices === options.failRead) return route.abort('connectionreset')
       if (options.noDevices) return route.fulfill({ status: 404, json: { code: 40400 } })
       const steps = options.readings
       return ok(steps ? steps[Math.min(receipt.devices, steps.length) - 1] : options.devices || [current])
@@ -279,13 +280,16 @@ test('@on 失败同名与键盘重试，只在本机展示', async ({ page, base
   expect(receipt.errors + receipt.unexpectedRequests + receipt.devices).toBe(0)
 })
 
-test('@on 只有第 201 项可重试，窄屏可读长名，按执行时零项反馈', async ({ page, baseURL }) => {
+function longFailureList() {
   const items = Array.from({ length: 200 }, (_, i) => ({
     name: i === 0 ? '预览草稿-' + 'long-file-'.repeat(10) + '.png' : '校稿-' + i + '.png',
     hint: null, code: 'DECODE_ERROR', retryable: false
   }))
-  const receipt = await setup(page, baseURL, { source: { ...progress, failed: 201 }, queued: 0,
-    failures: { total: 201, retryableTotal: 1, items } })
+  return { source: { ...progress, failed: 201 }, queued: 0, failures: { total: 201, retryableTotal: 1, items } }
+}
+
+test('@on 只有第 201 项可重试，窄屏可读长名，按执行时零项反馈', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, longFailureList())
   await page.goto('/desktop/folders')
   const rows = page.getByRole('list', { name: '本机失败清单' })
   await expect(rows.getByRole('listitem')).toHaveCount(200)
@@ -534,5 +538,106 @@ test('@on 320 像素宽从页首自然 Tab 到重试，焦点完整避开底栏'
     await page.screenshot({ path: join(process.env.LP_DESKTOP_SHOTS, '25-重试焦点-320x700.png') })
   await page.keyboard.press('Enter')
   await expect(page.getByText(/已将 1 项/)).toBeVisible()
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+async function focusVisible(locator) {
+  await expect(locator).toBeFocused()
+  await expect.poll(() => locator.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return [rect.top + 1, rect.bottom - 1].every(y =>
+      el.contains(globalThis.document.elementFromPoint(rect.x + rect.width / 2, y)))
+  })).toBe(true)
+}
+
+for (const [scenario, count, message] of [
+  ['R1-01-无来源', null],
+  ['R1-02-有来源零张', 0],
+  ['R1-03-终次读取失败', 34, '暂时无法核实授权或影响张数，请重新核对。'],
+  ['R1-04-数量变化', 34, '授权或影响张数已变化，请重新核对后再确认。']
+]) {
+  test('@on ' + scenario + '，取消优先，需重新确认才写入', async ({ page, baseURL }) => {
+    const item = { ...notebook, source: count === null ? null : { ...notebook.source, readyCount: count } }
+    const failedRead = scenario === 'R1-03-终次读取失败'
+    const updated = count === 34 && !failedRead ? { ...item, source: { ...item.source, readyCount: 35 } } : item
+    const receipt = await setup(page, baseURL, {
+      browser: true, deleteId: item.id, readings: [[item], [item], [updated]], failRead: failedRead ? 3 : undefined
+    })
+    await page.goto('/desktop/devices')
+    const open = button(page, '移除设备 随身笔记本')
+    const cancel = button(page, '取消')
+    const confirm = button(page, '确认移除设备')
+    const dialog = page.getByRole('dialog')
+    await open.press('Enter')
+    await expect(confirm).toBeEnabled()
+    await focusVisible(cancel)
+    await expect(dialog).toContainText('设备离线时，重连后才会清除本机预览')
+    if (count === null) {
+      await expect(dialog).toHaveAccessibleName('移除设备？')
+      await expect(dialog).toContainText('将解除『随身笔记本』与当前账号的绑定')
+      await expect(dialog).not.toContainText(/清除记录|收藏|备注|该来源|备份|影响 0 张/)
+    } else {
+      await expect(dialog).toHaveAccessibleName('移除设备并清除记录？')
+      await expect(dialog).toContainText('影响 ' + count + ' 张已整理图片，未完成的整理任务也会停止')
+      await expect(dialog).toContainText('该来源的收藏和备注也会清除')
+    }
+    if (message) {
+      await page.keyboard.press('Tab')
+      await focusVisible(confirm)
+      await page.keyboard.press('Enter')
+      await expect(dialog.getByRole('alert')).toHaveText(message)
+      await expect(confirm).toHaveCount(0)
+    }
+    await focusVisible(cancel)
+    await capture(page, scenario, true)
+    await focusVisible(cancel)
+    expect(receipt.deletions ?? 0).toBe(0)
+    await page.keyboard.press('Tab')
+    if (message) {
+      await focusVisible(button(page, '重新核对'))
+      await page.keyboard.press('Enter')
+      await expect(dialog).toContainText('影响 ' + updated.source.readyCount + ' 张已整理图片')
+      await expect(confirm).toBeEnabled()
+      await focusVisible(cancel)
+      expect(receipt.deletions ?? 0).toBe(0)
+      await page.keyboard.press('Tab')
+    }
+    await focusVisible(confirm)
+    if (process.env.LP_DESKTOP_SHOTS)
+      await page.screenshot({ path: join(process.env.LP_DESKTOP_SHOTS, scenario + '-确认焦点-320x700.png') })
+    await page.keyboard.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    expect(receipt.deletions).toBe(1)
+    expect(receipt.devices).toBe(message ? 5 : 3)
+    expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+  })
+}
+
+test('@on R1-05-201 项从页首 Tab 到重试，观察零项回执后的焦点', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, longFailureList())
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto('/desktop/folders')
+  const retry = button(page, '重试 1 项')
+  await expect(retry).toBeVisible()
+  for (let i = 0; i < 40 && !(await retry.evaluate(el => el === globalThis.document.activeElement)); i++)
+    await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  const before = await retry.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const hit = y => el.contains(globalThis.document.elementFromPoint(rect.x + rect.width / 2, y))
+    return { top: rect.top, bottom: rect.bottom, topVisible: hit(rect.top + 1), bottomVisible: hit(rect.bottom - 1) }
+  })
+  const shot = async name => {
+    if (process.env.LP_DESKTOP_SHOTS)
+      await page.screenshot({ path: join(process.env.LP_DESKTOP_SHOTS, 'R1-05-' + name + '-320x700.png') })
+  }
+  await shot('长清单重试')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('当前没有可重试项')).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await shot('零项回执')
+  const after = await page.evaluate(() => globalThis.document.activeElement?.tagName)
+  console.log('R1-05', JSON.stringify({ before, after }))
+  expect(await hostCalls(page)).toEqual(['hello', 'listFailures', 'retryFailed', 'listFailures'])
   expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
 })
