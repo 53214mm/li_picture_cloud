@@ -1,28 +1,45 @@
 <template>
   <div class="preview" :style="{ aspectRatio: ratio }">
-    <button v-if="state === 'ready' && src && !failed" ref="trigger" type="button"
-            class="thumbnail" :aria-label="'查看原图 ' + name" @click="opened = true">
-      <img :src="src" :alt="name" @error="failed = true" />
-      <span>查看原图</span>
+    <span v-if="!available" role="status">{{ loading ? '正在读取预览…' : '来源暂不可用' }}</span>
+    <button v-if="!loading || retried" ref="trigger" type="button"
+            :class="available ? 'thumbnail' : 'retry'" :aria-label="action + ' ' + name"
+            :aria-disabled="loading || undefined" @click="activate">
+      <img v-if="available" :src="src" :alt="name" @error="failed = true" />
+      <span>{{ action }}</span>
     </button>
-    <span v-else-if="state === 'loading'" role="status">正在读取预览…</span>
-    <div v-else class="unavailable">
-      <span role="status">来源暂不可用</span>
-      <button type="button" @click="emit('retry')">重试预览</button>
-    </div>
   </div>
   <Viewer v-if="opened" :item="item" @close="close" />
 </template>
 
 <script setup>
-import { computed, nextTick, ref, toRef } from 'vue'
+import { computed, nextTick, ref, shallowRef, triggerRef, watch } from 'vue'
 import { usePreview } from '@/composables/usePreview'
 import Viewer from './Viewer.vue'
 
 const props = defineProps({ item: { type: Object, required: true } })
-const emit = defineEmits(['retry'])
-const { state, src } = usePreview(toRef(props, 'item'))
+// Refresh only this card. Keeping the same button preserves keyboard focus without stealing it back.
+const item = shallowRef(props.item)
+const { state, src } = usePreview(item)
+const retried = ref(false)
 const failed = ref(false)
+const loading = computed(() => state.value === 'loading')
+const available = computed(() => state.value === 'ready' && !!src.value && !failed.value)
+const action = computed(() => available.value ? '查看原图' : loading.value ? '正在重试' : '重试预览')
+watch(() => props.item, value => {
+  failed.value = false
+  item.value = value
+}, { flush: 'sync' })
+
+function activate() {
+  if (loading.value) return
+  if (available.value) {
+    opened.value = true
+    return
+  }
+  retried.value = true
+  failed.value = false
+  triggerRef(item)
+}
 const opened = ref(false)
 const trigger = ref(null)
 const name = computed(() => props.item.fileName || '本机截图')
@@ -52,8 +69,8 @@ button:focus-visible { outline: 3px solid #365f94; outline-offset: 3px; }
 .thumbnail span {
   padding: .45rem .65rem; color: #294f80; font-size: .875rem;
 }
-.unavailable { display: grid; gap: .5rem; justify-items: center; }
-.unavailable button {
+.preview { align-content: center; gap: .5rem; }
+.retry {
   background: white; color: #294f80; border: 1px solid #b0bfd1; border-radius: .5rem;
   min-height: 40px; padding: .4rem .8rem;
 }

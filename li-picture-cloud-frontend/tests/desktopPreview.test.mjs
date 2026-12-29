@@ -58,14 +58,16 @@ test('exact thumbnail and original URLs, anonymous GET only, release once on abo
   assert.deepEqual(revoked, created)
 })
 
-test('40 pictures eventually complete with at most six simultaneous reads', async t => {
+test('40 pictures eventually complete with at most six simultaneous reads', { timeout: 10000 }, async t => {
   const { calls, begin, created, revoked } = setup(t)
   const queue = Array.from({ length: 40 }, (_, i) => begin({ ...item, assetId: i + 1 }))
   for (let i = 0; i < queue.length; ++i) {
-    assert.equal(calls.length, Math.min(40, i + 6))
+    const expected = Math.min(queue.length, i + 6)
+    await t.waitFor(() => calls.length >= expected, { timeout: 2000, interval: 1 })
+    assert.equal(calls.length, expected)
     assert.ok(calls[i].url.endsWith('/thumb/' + (i + 1)))
     calls[i].resolve(ok())
-    await settle()
+    await queue[i].promise
   }
   assert.deepEqual(await Promise.all(queue.map(r => r.promise)), created)
   assert.equal(created.length, 40)
@@ -104,8 +106,8 @@ for (const [name, invalidate] of [
     const shown = begin()
     calls[0].resolve(ok())
     assert.ok(await shown.promise)
-    await settle() // The completed request releases its slot in finally.
     const pending = Array.from({ length: 10 }, () => begin())
+    await t.waitFor(() => calls.length >= 7, { timeout: 2000 })
     assert.equal(calls.length, 7)
     invalidate(ctx)
     assert.deepEqual(revoked, created)
@@ -127,7 +129,7 @@ test('cancelled queue slots count until fetch settles and cancelled waiters neve
   await settle()
   assert.equal(calls.length, 6)
   calls[0].resolve(ok())
-  await settle()
+  await t.waitFor(() => calls.length >= 7, { timeout: 2000 })
   assert.equal(calls.length, 7)
   calls.slice(1).forEach(call => call.resolve(ok()))
   assert.equal(await tasks[6].promise, '')
@@ -156,8 +158,9 @@ test('a response being converted to a blob cannot deliver after abort', async t 
   const { begin, calls, created, revoked } = setup(t)
   const pending = Promise.withResolvers()
   const task = begin()
-  calls[0].resolve({ status: 200, ok: true, blob: () => pending.promise })
-  await settle()
+  const started = t.mock.fn(() => pending.promise)
+  calls[0].resolve({ status: 200, ok: true, blob: started })
+  await t.waitFor(() => started.mock.callCount() > 0, { timeout: 2000 })
   task.abort()
   pending.resolve(new Blob(['photo'], { type: 'image/jpeg' }))
   assert.equal(await task.promise, '')

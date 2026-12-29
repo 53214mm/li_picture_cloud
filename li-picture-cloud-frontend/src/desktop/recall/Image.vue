@@ -1,7 +1,6 @@
 <template>
   <template v-if="current">
-    <LocalPreview v-if="local" :key="[item.assetId, link.previewEpoch, attempt].join(':')"
-                  :item="item" @retry="attempt++" />
+    <LocalPreview v-if="local" :key="[item.assetId, link.previewEpoch].join(':')" :item="item" />
     <h2>{{ item.fileName || '本机截图' }}</h2>
     <p v-if="!local" class="source-note">
       <template v-if="device && device !== here && item.deviceName">这张图在电脑「<bdi>{{ item.deviceName }}</bdi>」上，回到那台电脑的桌面端查看。</template>
@@ -11,7 +10,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useDesktopSession } from '@/integrations/desktopSession'
 import { exactEntityId } from '@/utils/entityId'
 import { link } from '../entry.js'
@@ -22,7 +21,6 @@ const props = defineProps({ item: { type: Object, required: true } })
 const session = useDesktopSession()
 const login = session.sessionKey
 const identity = link?.identity
-const attempt = ref(0)
 const current = computed(() => login && session.sessionKey === login && identity === link?.identity &&
   props.item.kind === 'IMAGE' && props.item.origin === 'DEVICE')
 const device = computed(() => exactEntityId(props.item.deviceId))
