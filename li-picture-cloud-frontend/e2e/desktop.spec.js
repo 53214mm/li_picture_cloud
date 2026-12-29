@@ -80,9 +80,17 @@ async function setup(page, baseURL, options = {}) {
           data: JSON.stringify({ id, ok: !error, data, error })
         }))
         switch (type) {
-          case 'hello': return reply({ session: { verified: state.verified, userId: '42' },
-            deviceId: state.paired ? '81' : null, deviceName: state.paired ? name : null,
-            boundUserId: state.paired ? '42' : null, source: state.source })
+          case 'hello': {
+            const data = { session: { verified: state.verified, userId: '42' },
+              deviceId: state.paired ? '81' : null, deviceName: state.paired ? name : null,
+              boundUserId: state.paired ? '42' : null, source: state.source }
+            if (settings.holdHello?.includes(state.calls.length)) {
+              state.held ??= []
+              state.held.push(() => reply(data))
+              return
+            }
+            return reply(data)
+          }
           case 'pair': return reply({ userCode: 'A'.repeat(8), deviceName: name })
           case 'pickFolder': return reply(estimate)
           case 'enableSource':
@@ -639,5 +647,26 @@ test('@on R1-05-201 项从页首 Tab 到重试，观察零项回执后的焦点'
   const after = await page.evaluate(() => globalThis.document.activeElement?.tagName)
   console.log('R1-05', JSON.stringify({ before, after }))
   expect(await hostCalls(page)).toEqual(['hello', 'listFailures', 'retryFailed', 'listFailures'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on F3 在设备页丢失一次 hello，锁住后拒收迟到回复，随后自行恢复', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { devices: deviceRows, source: progress, holdHello: [2, 3] })
+  await page.goto('/desktop/devices')
+  const local = linkTo(page, '本机文件夹')
+  await expect(local).toBeVisible()
+  await change(page, 'identityChanged')
+  const locked = page.getByText('正在核对账号…')
+  await expect(locked).toBeVisible({ timeout: 9000 })
+  await expect(local).toHaveCount(0)
+  await expect.poll(() => hostCalls(page)).toEqual(['hello', 'hello', 'hello'])
+  await page.evaluate(() => globalThis.fixture.held.shift()())
+  await expect(locked).toBeVisible()
+  await expect(local).toHaveCount(0)
+  expect(receipt.devices).toBe(1)
+  await page.evaluate(() => globalThis.fixture.held.shift()())
+  await expect(local).toBeVisible()
+  expect(receipt.devices).toBe(2)
+  expect(await hostCalls(page)).toEqual(['hello', 'hello', 'hello'])
   expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
 })

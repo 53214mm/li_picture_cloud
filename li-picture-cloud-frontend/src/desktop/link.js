@@ -14,10 +14,19 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   let statusVersion = 0
   let disposed = false
   let removedId = null
-  let waitingForEmpty = false
+  let lastBoundId = null
+  let removedFolderDevice = null
+  let inFlight = null
+  let retryTimer = null
+
+  function invalidateProbe() {
+    generation++
+    inFlight = null
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
 
   function forgetDevice() {
-    waitingForEmpty = false
     link.paired = false
     link.identity = Symbol()
     link.deviceId = null
@@ -27,8 +36,7 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   }
 
   function lock() {
-    generation++
-    removedId = null
+    invalidateProbe()
     link.revoking = false
     if (link.ready) resultsEpoch.value++
     link.ready = false
@@ -39,8 +47,8 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
 
   function updateStatus(status) {
     const next = status?.sourceStatus ? status : null
-    if (next && waitingForEmpty) return
-    if (!next) waitingForEmpty = false
+    if (next && removedFolderDevice === link.deviceId) return
+    if (!next && removedFolderDevice === link.deviceId) removedFolderDevice = null
     if (link.status && (!next || link.status.root !== next.root)) {
       link.previewEpoch++
       resultsEpoch.value++
@@ -54,12 +62,12 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
     updateStatus(null)
     link.notice = '已移除文件夹，本机原文件保留。'
     // An older status push can still be queued behind the successful reply.
-    waitingForEmpty = true
+    removedFolderDevice = link.deviceId
   }
 
   function removedDevice(id, check = true) {
     if (!link.ready || !link.paired || link.deviceId !== id) return
-    generation++
+    invalidateProbe()
     removedId = id
     link.revoking = true
     resultsEpoch.value++
@@ -67,22 +75,50 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
     if (check) request('recheck').catch(() => { /* Wait for deviceRevoked or a new verified binding. */ })
   }
 
-  async function refresh() {
+  function refresh() {
     const key = session.sessionKey
     if (disposed || !host.available || key == null) return
-    const check = ++generation
+    if (inFlight) return inFlight.promise
+    invalidateProbe()
+    const probe = { again: false }
+    inFlight = probe
+    probe.promise = verify(key, probe)
+    return probe.promise
+  }
+
+  function notified() {
+    // One new read after a burst of notices. The earlier answer cannot unlock the page.
+    if (inFlight) inFlight.again = true
+    else refresh()
+  }
+
+  async function verify(key, probe) {
     const before = statusVersion
     let data
-    try { data = await host.request('hello') } catch { /* A failed probe cannot confirm an identity. */ }
-    if (disposed || check !== generation || key !== session.sessionKey) return
+    try {
+      data = await host.request('hello')
+    } catch {
+      if (probe !== inFlight || key !== session.sessionKey) return
+      lock()
+      const current = generation
+      retryTimer = setTimeout(() => {
+        if (generation === current && key === session.sessionKey) refresh()
+      }, 2000)
+      return
+    }
+    if (probe !== inFlight || key !== session.sessionKey) return
+    inFlight = null
     const id = exactEntityId(user.currentUser?.id)
     const bound = data?.deviceId != null
     if (!id || data?.session?.verified !== true || data.session.userId !== id ||
         (bound && (!exactEntityId(data.deviceId) || data.boundUserId !== id))) {
       lock()
+      if (probe.again) return refresh()
       return
     }
+    if (probe.again) return refresh()
     if (bound && data.deviceId === removedId) return
+    lastBoundId = data.deviceId ?? null
     link.revoking = false
     removedId = null
     if (link.deviceId !== (data.deviceId ?? null)) {
@@ -103,7 +139,7 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
     const valid = () => !disposed && link.ready && link.readySession === session.sessionKey &&
       link.identity === identity && (link.revoking ? type === 'recheck' : type === 'pair' || link.paired)
     if (!valid()) throw changed()
-    if (type === 'enableSource') waitingForEmpty = false
+    if (type === 'enableSource') removedFolderDevice = null
     const data = await host.request(type, payload).catch(error => { throw valid() ? error : changed() })
     if (!valid()) throw changed()
     return data
@@ -111,17 +147,19 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
 
   function notice(type, payload) {
     if (type === 'sessionChanged') return lock()
-    if (type === 'identityChanged') return refresh()
+    if (type === 'identityChanged') return notified()
+    if (type === 'deviceRevoked' && (link.ready || removedId != null || lastBoundId != null)) {
+      invalidateProbe()
+      removedId = link.deviceId ?? lastBoundId ?? removedId
+      if (link.paired) resultsEpoch.value++
+      forgetDevice()
+      return refresh()
+    }
     if (!link.ready) return
     if (type === 'paired' || type === 'pairFailed') {
       link.pairingVersion++
       if (type === 'pairFailed' && !link.paired) link.notice = messageFor(payload?.error)
-      return refresh()
-    }
-    if (type === 'deviceRevoked') {
-      if (link.paired) resultsEpoch.value++
-      forgetDevice()
-      return refresh()
+      return notified()
     }
     if (!link.paired) return
     if (type === 'statusChanged') updateStatus(payload)
@@ -130,6 +168,7 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
 
   const unsubscribe = host.subscribe(notice)
   const stop = watch(() => session.sessionKey, () => {
+    lastBoundId = null
     lock()
     refresh()
   }, { immediate: true, flush: 'sync' })
