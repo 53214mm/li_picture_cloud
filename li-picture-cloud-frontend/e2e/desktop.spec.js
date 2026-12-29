@@ -714,3 +714,42 @@ for (const local of [false, true]) {
     expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
   })
 }
+
+for (const mode of ['browser', 'late', 'ready']) {
+  test('@on 普通查询不因桌面就绪补取本机图 ' + mode, async ({ page, baseURL }) => {
+    const receipt = await setup(page, baseURL, {
+      browser: mode === 'browser', source: progress, holdHello: mode === 'late' ? [1] : []
+    })
+    let probes = 0
+    await page.route('https://device.lipicturecloud.local/**', route => {
+      probes++
+      return route.abort()
+    })
+    const item = { kind: 'IMAGE', assetId: '52', deviceId: current.id, deviceName: machine, origin: 'DEVICE',
+      sourceStatus: 'ACTIVE', fileName: '示例截图', reason: '示例窗口' }
+    const reads = []
+    await page.route('**/api/recall/searches**', route => {
+      const create = route.request().method() === 'POST'
+      reads.push(route.request().method())
+      return route.fulfill({ json: { code: 0, data: create ? { searchId: 's1', view: 'one' } :
+        { done: true, items: [item] } } })
+    })
+    await page.goto('/recall')
+    const input = page.locator('#recall-query')
+    await input.fill('示例窗口')
+    await input.press('Enter')
+    const message = page.getByText('回来源电脑查看', { exact: true })
+    await expect(message).toBeVisible()
+    if (mode === 'late') await page.evaluate(() => globalThis.fixture.held.shift()())
+    if (mode !== 'browser') {
+      await change(page, 'previewsInvalidated')
+      await page.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))))
+      expect(await hostCalls(page)).toEqual(['hello'])
+    }
+    await expect(message).toBeVisible()
+    await expect(page.locator('.result img')).toHaveCount(0)
+    expect(reads).toEqual(['POST', 'GET'])
+    expect(probes).toBe(0)
+    expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+  })
+}
