@@ -8,13 +8,16 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   const link = shallowReactive({
     ready: false, readySession: null, paired: false, deviceId: null, deviceName: '',
     status: null, notice: '', previewEpoch: 0, resultsEpoch, identity: Symbol(),
-    pairingVersion: 0, request, refresh, dispose
+    pairingVersion: 0, revoking: false, request, refresh, removedDevice, removedFolder, dispose
   })
   let generation = 0
   let statusVersion = 0
   let disposed = false
+  let removedId = null
+  let waitingForEmpty = false
 
   function forgetDevice() {
+    waitingForEmpty = false
     link.paired = false
     link.identity = Symbol()
     link.deviceId = null
@@ -25,6 +28,8 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
 
   function lock() {
     generation++
+    removedId = null
+    link.revoking = false
     if (link.ready) resultsEpoch.value++
     link.ready = false
     link.readySession = null
@@ -34,12 +39,32 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
 
   function updateStatus(status) {
     const next = status?.sourceStatus ? status : null
+    if (next && waitingForEmpty) return
+    if (!next) waitingForEmpty = false
     if (link.status && (!next || link.status.root !== next.root)) {
       link.previewEpoch++
       resultsEpoch.value++
     }
     link.status = next
     statusVersion++
+  }
+
+  function removedFolder() {
+    if (!link.status) return
+    updateStatus(null)
+    link.notice = '已移除文件夹，本机原文件保留。'
+    // An older status push can still be queued behind the successful reply.
+    waitingForEmpty = true
+  }
+
+  function removedDevice(id, check = true) {
+    if (!link.ready || !link.paired || link.deviceId !== id) return
+    generation++
+    removedId = id
+    link.revoking = true
+    resultsEpoch.value++
+    forgetDevice()
+    if (check) request('recheck').catch(() => { /* Wait for deviceRevoked or a new verified binding. */ })
   }
 
   async function refresh() {
@@ -57,6 +82,9 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
       lock()
       return
     }
+    if (bound && data.deviceId === removedId) return
+    link.revoking = false
+    removedId = null
     if (link.deviceId !== (data.deviceId ?? null)) {
       if (link.paired) resultsEpoch.value++
       forgetDevice()
@@ -73,8 +101,9 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   async function request(type, payload = {}) {
     const identity = link.identity
     const valid = () => !disposed && link.ready && link.readySession === session.sessionKey &&
-      link.identity === identity && (type === 'pair' || link.paired)
+      link.identity === identity && (link.revoking ? type === 'recheck' : type === 'pair' || link.paired)
     if (!valid()) throw changed()
+    if (type === 'enableSource') waitingForEmpty = false
     const data = await host.request(type, payload).catch(error => { throw valid() ? error : changed() })
     if (!valid()) throw changed()
     return data

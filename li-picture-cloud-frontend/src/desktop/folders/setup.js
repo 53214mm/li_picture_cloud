@@ -2,6 +2,7 @@ import { onScopeDispose, reactive, watch } from 'vue'
 import { messageFor, uncertain } from '../messages.js'
 
 export function folderStage(link, device, estimate) {
+  if (link.revoking) return 'checking'
   if (!link.paired) return 'bind'
   if (link.status) return 'progress'
   if (!device || device.source !== null) return 'checking'
@@ -59,7 +60,7 @@ export function useFolderSetup(link, listDevices) {
   }
 
   async function recheck() {
-    if (!active() || form.busy) return
+    if (!link.ready || (!link.revoking && !active()) || disposed || form.busy) return
     const current = version
     form.busy = true
     try { await link.request('recheck') } catch { /* Also verify by reading both sides. */ }

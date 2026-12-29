@@ -3,6 +3,21 @@ import assert from 'node:assert/strict'
 import http from '../src/api/request.js'
 import { listDevices, removeDevice, approvePairing } from '../src/desktop/devicesApi.js'
 
+test('local confirmation can compare a root without exposing any returned path', async () => {
+  const item = { id: '2', name: '示例', status: 'ACTIVE',
+    source: { id: '3', status: 'ACTIVE', readyCount: 11, folderPath: 'D:/示例甲/' } }
+  http.defaults.adapter = async () => ({ status: 200, data: { code: 0, data: [item, { ...item, id: '5' }] } })
+  const [match, other] = await listDevices({ id: '2', root: 'D:\\示例甲' })
+  assert.equal(match.source.matchesRoot, true)
+  assert.equal(other.source.matchesRoot, undefined)
+  assert.doesNotMatch(JSON.stringify([match, other]), /示例甲/)
+  const [mismatch] = await listDevices({ id: '2', root: 'D:\\示例乙' })
+  assert.equal(mismatch.source.matchesRoot, false)
+  delete item.source.folderPath
+  const [missing] = await listDevices({ id: '2', root: 'D:\\示例甲' })
+  assert.equal(missing.source.matchesRoot, false)
+})
+
 test('maps long values without rounding ids, never retains another computer’s folder', async () => {
   http.defaults.adapter = async config => {
     assert.equal(config.url, '/devices')

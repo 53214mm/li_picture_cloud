@@ -28,6 +28,61 @@ function setup(t, available = true) {
   return { link, session, user, sent, resultsEpoch, push: (...args) => push(...args) }
 }
 
+test('confirmed device removal hides previews immediately and ignores old hello and status until revoked', async t => {
+  const { link, sent, push, resultsEpoch } = setup(t)
+  sent[0].resolve(hello())
+  await tick()
+  const preview = link.previewEpoch
+  const reading = link.refresh()
+  link.removedDevice('2')
+  assert.equal(link.paired, false)
+  assert.equal(link.revoking, true)
+  assert.equal(link.status, null)
+  assert.ok(link.previewEpoch > preview)
+  assert.equal(resultsEpoch.value, 1)
+  assert.equal(sent[2].type, 'recheck')
+  sent[2].resolve({})
+  sent[1].resolve(hello())
+  await reading
+  push('statusChanged', folder)
+  await assert.rejects(link.request('pair'))
+  assert.equal(link.status, null)
+  assert.equal(link.revoking, true)
+  push('identityChanged')
+  sent[3].resolve(hello())
+  await tick()
+  assert.equal(link.paired, false)
+  push('deviceRevoked')
+  sent[4].resolve(hello('1', null))
+  await tick()
+  assert.equal(link.revoking, false)
+  assert.equal(link.paired, false)
+  assert.equal(link.status, null)
+})
+
+test('unrelated removal leaves the local source untouched; local removal keeps the binding', async t => {
+  const { link, sent, push, resultsEpoch } = setup(t)
+  sent[0].resolve(hello())
+  await tick()
+  const before = link.previewEpoch
+  link.removedDevice('3')
+  assert.equal(link.previewEpoch, before)
+  assert.deepEqual(link.status, folder)
+  assert.equal(sent.length, 1)
+  const reading = link.refresh()
+  link.removedFolder()
+  sent[1].resolve(hello())
+  await reading
+  push('statusChanged', folder)
+  assert.equal(link.status, null)
+  assert.equal(link.paired, true)
+  assert.ok(link.previewEpoch > before)
+  assert.equal(resultsEpoch.value, 1)
+  push('statusChanged', {})
+  push('statusChanged', { ...folder, root: 'new' })
+  assert.equal(link.status.root, 'new')
+})
+
 test('ordinary pages and logged-out sessions do not call the host', async t => {
   const { sent, link } = setup(t, false)
   await assert.rejects(link.request('pair'), { code: 'ACCOUNT_CHANGED' })

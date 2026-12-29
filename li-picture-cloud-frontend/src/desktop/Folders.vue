@@ -1,5 +1,6 @@
 <template>
-  <DesktopPage title="本机文件夹" icon="folder" description="本页只管理当前账号在这台电脑上的一个文件夹。">
+  <DesktopPage title="本机文件夹" icon="folder" description="本页只管理当前账号在这台电脑上的一个文件夹。"
+               :back="fromDevices ? '/desktop/devices' : '/space/my'" :back-label="fromDevices ? '设备' : '我的空间'">
     <template v-if="link.ready">
       <p v-if="link.notice" class="dt-callout" role="status">{{ link.notice }}</p>
       <section v-if="form.stage === 'bind'" class="dt-paper dt-setup">
@@ -47,13 +48,14 @@
       <FolderConsent v-else-if="form.stage === 'confirm'" v-model:autostart="form.autostart"
                      :form="form" :name="link.deviceName" />
 
-      <FolderProgress v-else :link="link" :form="form" />
+      <FolderControls v-else :link="link" :form="form" />
     </template>
   </DesktopPage>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import SpaceFolder from '@/components/space/SpaceFolder.vue'
 import { useUserStore } from '@/stores/user'
 import { link, pairing } from './entry.js'
@@ -63,10 +65,11 @@ import DesktopPage from './DesktopPage.vue'
 import DeviceIcon from './DeviceIcon.vue'
 import DesktopDialog from './DesktopDialog.vue'
 import FolderConsent from './folders/FolderConsent.vue'
-import FolderProgress from './folders/FolderProgress.vue'
+import FolderControls from './folders/FolderControls.vue'
 
 defineOptions({ name: 'DesktopFolders' })
 const user = useUserStore()
+const fromDevices = useRouter().options.history.state?.back === '/desktop/devices'
 const account = computed(() => user.currentUser?.userAccount || user.currentUser?.userName || user.currentUser?.id)
 const form = useFolderSetup(link, listDevices)
 const pairButton = ref(null)

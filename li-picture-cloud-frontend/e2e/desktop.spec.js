@@ -19,7 +19,7 @@ const change = (page, event, payload = null) => page.evaluate(([type, value]) =>
 
 async function setup(page, baseURL, options = {}) {
   const receipt = { approvals: 0, devices: 0, errors: 0, unexpectedRequests: 0 }
-  const localText = [root, ...(options.failures?.items.map(item => item.name) || [])]
+  const localText = [root, '其他电脑的目录', ...(options.failures?.items.map(item => item.name) || [])]
   const leaked = text => localText.some(name => text.includes(name) || text.includes(encodeURIComponent(name)))
   page.on('pageerror', () => { receipt.errors++ })
   page.on('console', msg => {
@@ -44,7 +44,14 @@ async function setup(page, baseURL, options = {}) {
     if (['POST /api/spaceUser/list/my', 'GET /api/space/list/level'].includes(key)) return ok([])
     if (key === 'GET /api/devices') {
       receipt.devices++
-      return ok(options.devices || [current])
+      if (options.noDevices) return route.fulfill({ status: 404, json: { code: 40400 } })
+      const steps = options.readings
+      return ok(steps ? steps[Math.min(receipt.devices, steps.length) - 1] : options.devices || [current])
+    }
+    if (options.deleteId && key === 'DELETE /api/devices/' + options.deleteId) {
+      receipt.deletions = (receipt.deletions || 0) + 1
+      if (options.lost) return route.abort('connectionreset')
+      return route.fulfill({ status: 204 })
     }
     if (/^POST \/api\/device\/pairings\/[A-Z2-9]{8}\/approve$/.test(key)) {
       receipt.approvals++
@@ -94,6 +101,15 @@ async function setup(page, baseURL, options = {}) {
             return reply({ count })
           }
           case 'recheck': return reply({})
+          case 'pause':
+          case 'resume':
+            state.source.sourceStatus = type === 'pause' ? 'PAUSED' : 'ACTIVE'
+            state.push('statusChanged', state.source)
+            return reply({})
+          case 'removeSource':
+            state.source = null
+            state.push('previewsInvalidated', null)
+            return reply({})
           default: return reply(null, 'UNKNOWN_TYPE')
         }
       }
@@ -122,6 +138,9 @@ test('@off 默认关闭，空间无入口且直达不探测宿主', async ({ pag
   await expect(page.locator('.space-actions a[href^="/desktop/"]')).toHaveCount(0)
   expect(await hostCalls(page)).toEqual([])
   await page.goto('/desktop/folders')
+  await expect(page.getByRole('heading', { name: '页面不可用', exact: true })).toBeVisible()
+  expect(await hostCalls(page)).toEqual([])
+  await page.goto('/desktop/devices')
   await expect(page.getByRole('heading', { name: '页面不可用', exact: true })).toBeVisible()
   expect(await hostCalls(page)).toEqual([])
   expect(receipt).toEqual({ approvals: 0, devices: 0, errors: 0, unexpectedRequests: 0 })
@@ -324,5 +343,196 @@ test('@on 长路径、数量上限、键盘与切号清除', async ({ page, base
   expect(await page.evaluate(() => [globalThis.location.href, JSON.stringify(globalThis.history.state),
     ...Object.values(globalThis.sessionStorage), ...Object.values(globalThis.localStorage)]
     .some(value => value?.includes('项目截图')))).toBe(false)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+const authorised = { ...current, lastSeenAt: '2026-12-28T06:28:00Z',
+  source: { id: '122', folderPath: root, status: 'ACTIVE', readyCount: 126 } }
+const notebook = { id: '9123456789123456789', name: '随身笔记本', status: 'ACTIVE',
+  lastSeenAt: '2026-12-11T09:20:00Z',
+  source: { id: '127', folderPath: '其他电脑的目录', status: 'UNAVAILABLE', readyCount: 34 } }
+const deviceRows = [authorised, notebook, { ...current, id: '84', name: '已移除设备样本', status: 'REVOKED' }]
+const removeLabel = '移除文件夹并清除记录'
+const linkTo = (page, name) => page.getByRole('link', { name, exact: true })
+
+test('@on 从设备去本机文件夹再返回，当前电脑按绑定编号判定', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { devices: deviceRows, source: progress })
+  await page.goto('/space/my')
+  await page.locator('.space-actions a[href="/desktop/devices"]').click()
+  await expect(page.getByText('这台电脑', { exact: true })).toHaveCount(1)
+  await expect(page.getByText(/已移除设备样本|其他电脑的目录|项目截图|在线/)).toHaveCount(0)
+  await expect(page.getByText(/上次连接/)).toHaveCount(2)
+  await capture(page, '14-桌面设备', true)
+  await linkTo(page, '本机文件夹').click()
+  await expect(page.getByText(root, { exact: true })).toBeVisible()
+  await linkTo(page, '返回设备').click()
+  await expect(button(page, '移除设备 随身笔记本')).toBeVisible()
+  await change(page, 'sessionChanged')
+  await expect(page.getByText(/随身笔记本|书房电脑/)).toHaveCount(0)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+for (const options of [{ browser: true }, { verified: false }]) {
+  test('@on 设备可管理但不标记本机 ' + (options.browser ? '普通网页' : '未核实桌面账号'), async ({ page, baseURL }) => {
+    const receipt = await setup(page, baseURL, { ...options, devices: deviceRows, deleteId: notebook.id })
+    await page.goto('/space/my')
+    await page.locator('.space-actions a[href="/desktop/devices"]').click()
+    const remove = button(page, '移除设备 随身笔记本')
+    await expect(remove).toBeVisible()
+    await expect(page.getByText(/这台电脑|本机文件夹|项目截图|其他电脑的目录|已移除设备样本/)).toHaveCount(0)
+    if (options.browser) await capture(page, '15-网页设备')
+    await remove.press('Enter')
+    const cancel = button(page, '取消')
+    await expect(cancel).toBeFocused()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('影响 34 张已整理图片')
+    await expect(dialog).toContainText('设备离线时，重连后才会清除本机预览')
+    await expect(dialog).not.toContainText('其他电脑的目录')
+    if (options.browser) await capture(page, '16-移除旧设备', true)
+    const reads = receipt.devices
+    await page.keyboard.press('Escape')
+    await expect(remove).toBeFocused()
+    expect(receipt.devices).toBe(reads)
+    expect(receipt.deletions ?? 0).toBe(0)
+    await page.keyboard.press('Enter')
+    await expect(button(page, '确认移除设备')).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(button(page, '确认移除设备')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expect(remove).toHaveCount(0)
+    await expect(button(page, '移除设备 书房电脑')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '设备', exact: true })).toBeFocused()
+    expect(receipt.deletions).toBe(1)
+    if (options.browser) expect(await page.evaluate(() => !!globalThis.chrome?.webview)).toBe(false)
+    else expect(await hostCalls(page)).toEqual(['hello'])
+    expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+  })
+}
+
+test('@on 暂停取消与确认、恢复、本机移除，键盘全程核对焦点', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, {
+    source: progress, readings: [[authorised], [authorised], [authorised], [current]]
+  })
+  await page.goto('/desktop/folders')
+  await expect(linkTo(page, '返回我的空间')).toBeVisible()
+  const pause = button(page, '暂停整理')
+  await pause.press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('本机删除仍会同步给平台，不发送任何图片')
+  await expect(button(page, '取消')).toBeFocused()
+  await capture(page, '17-暂停确认')
+  await page.keyboard.press('Escape')
+  await expect(pause).toBeFocused()
+  expect(await hostCalls(page)).toEqual(['hello'])
+  await page.keyboard.press('Enter')
+  await expect(button(page, '取消')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(button(page, '确认暂停')).toBeFocused()
+  await page.keyboard.press('Enter')
+  const resume = button(page, '恢复整理')
+  await expect(resume).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  await capture(page, '18-暂停中')
+  await resume.press('Enter')
+  await expect(pause).toBeVisible()
+  const remove = button(page, removeLabel)
+  await remove.press('Enter')
+  await expect(button(page, '取消')).toBeFocused()
+  await expect(dialog).toContainText('影响 126 张已整理图片')
+  await expect(dialog).toContainText(root)
+  await expect(dialog).toContainText('备份从创建时起按保留期过期。')
+  await capture(page, '19-移除文件夹', true)
+  await page.keyboard.press('Escape')
+  await expect(remove).toBeFocused()
+  expect(receipt.devices).toBe(1)
+  expect(await hostCalls(page)).toEqual(['hello', 'pause', 'resume'])
+  await page.keyboard.press('Enter')
+  await expect(button(page, '确认移除文件夹')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(button(page, '确认移除文件夹')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(button(page, '选择文件夹')).toBeVisible()
+  await expect(page.getByText(root, { exact: true })).toHaveCount(0)
+  expect(await hostCalls(page)).toEqual(['hello', 'pause', 'resume', 'removeSource'])
+  expect(receipt.devices).toBe(4)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 数量未知、数量变更、断线后核实均不能触发第二次删除', async ({ page, baseURL }) => {
+  const missing = { ...notebook, source: { ...notebook.source, readyCount: null } }
+  const changed = { ...notebook, source: { ...notebook.source, readyCount: 35 } }
+  const receipt = await setup(page, baseURL, { browser: true, deleteId: notebook.id, lost: true,
+    readings: [[missing], [missing], [notebook], [changed], [changed], [changed], []] })
+  await page.goto('/desktop/devices')
+  await button(page, '移除设备 随身笔记本').click()
+  await expect(page.getByText(/影响张数待核对/)).toBeVisible()
+  const confirm = button(page, '确认移除设备')
+  await expect(confirm).toHaveCount(0)
+  await capture(page, '20-数量待核')
+  await button(page, '重新核对').click()
+  await expect(page.getByText(/影响 34 张已整理图片/)).toBeVisible()
+  await confirm.click()
+  await expect(page.getByText(/影响张数已变化/)).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  await capture(page, '21-数量变化')
+  expect(receipt.deletions ?? 0).toBe(0)
+  await button(page, '重新核对').click()
+  await expect(page.getByText(/影响 35 张已整理图片/)).toBeVisible()
+  await confirm.click()
+  await expect(page.getByText('还没有绑定的设备')).toBeVisible()
+  await capture(page, '22-无设备')
+  expect(receipt.deletions).toBe(1)
+  expect(receipt.devices).toBe(7)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 明确空设备也核对两次，移除本机仅发一次主动检查', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { devices: [current], deleteId: current.id })
+  await page.goto('/desktop/devices')
+  await button(page, '移除设备 书房电脑').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('这台设备没有已授权的文件夹')
+  await expect(dialog).not.toContainText('影响 0 张')
+  await capture(page, '23-移除空设备')
+  await button(page, '确认移除设备').click()
+  await expect(dialog).toHaveCount(0)
+  expect(receipt.devices).toBe(3)
+  expect(receipt.deletions).toBe(1)
+  expect(await hostCalls(page)).toEqual(['hello', 'recheck'])
+  await page.evaluate(() => { globalThis.fixture.paired = false })
+  await change(page, 'deviceRevoked')
+  await expect.poll(() => hostCalls(page)).toEqual(['hello', 'recheck', 'hello'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 登录后接口尚未开放，显示关闭提示', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { browser: true, noDevices: true })
+  await page.goto('/desktop/devices')
+  await expect(page.getByText('设备功能暂未开放')).toBeVisible()
+  await expect(page.getByText('还没有绑定的设备')).toHaveCount(0)
+  await capture(page, '24-设备未开放')
+  expect(receipt.devices).toBe(1)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 320 像素宽从页首自然 Tab 到重试，焦点完整避开底栏', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { source: { ...progress, failed: 2 }, failures: twoFailures })
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto('/desktop/folders')
+  const retry = button(page, '重试 1 项')
+  await expect(retry).toBeVisible()
+  for (let i = 0; i < 40 && !(await retry.evaluate(el => el === globalThis.document.activeElement)); i++)
+    await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await expect.poll(() => retry.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return [rect.top + 1, rect.bottom - 1].every(y =>
+      el.contains(globalThis.document.elementFromPoint(rect.x + rect.width / 2, y)))
+  })).toBe(true)
+  if (process.env.LP_DESKTOP_SHOTS)
+    await page.screenshot({ path: join(process.env.LP_DESKTOP_SHOTS, '25-重试焦点-320x700.png') })
+  await page.keyboard.press('Enter')
+  await expect(page.getByText(/已将 1 项/)).toBeVisible()
   expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
 })

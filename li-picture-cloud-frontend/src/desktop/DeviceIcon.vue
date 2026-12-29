@@ -7,6 +7,10 @@
 <script setup>
 defineProps({ name: { type: String, required: true }, size: { type: Number, default: 18 } })
 const paths = {
+  laptop: 'M4 17V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v11m-17 0h18l1 2H2l1-2Z',
+  pause: 'M8 5v14H5V5h3Zm11 0v14h-3V5h3Z',
+  play: 'M6 4v16l13-8Z',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
   reload: 'M20.5 9A9 9 0 1 0 21 14M21 4v5h-5',
   computer: 'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4m-5 0h10',
   folder: 'M2 7a2 2 0 0 1 2-2h5l2.5 2.5H20a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20',

@@ -9,6 +9,7 @@ import { approvePairing } from './devicesApi.js'
 const enabled = import.meta.env.VITE_DEVICE_UI_ENABLED === 'true'
 
 export const desktopRoutes = enabled ? [
+  { key: 'devices', load: () => import('./Devices.vue') },
   { key: 'folders', load: () => import('./Folders.vue') }
 ] : undefined
 

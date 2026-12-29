@@ -67,12 +67,14 @@ const renderer = createRenderer({
 const nodes = n => [n, ...n.children.flatMap(nodes)]
 export const flush = async () => { for (let i = 0; i < 16; i++) await nextTick() }
 
-export async function mountPage(t, { key = 'folders', source = null, paired = true, handle, respond } = {}) {
+export async function mountPage(t, { key = 'folders', source = null, paired = true, verified = true,
+  browser = false, handle, respond } = {}) {
+  if (!pages.has(key)) throw Error('缺少桌面页面 ' + key)
   const messages = []
   const requests = []
   let receive
   const push = (type, payload) => receive({ data: JSON.stringify({ type, payload }) })
-  const hello = { session: { verified: true, userId: '1' }, deviceId: paired ? '2' : null,
+  const hello = { session: { verified, userId: '1' }, deviceId: paired ? '2' : null,
     deviceName: paired ? '测试机' : null, boundUserId: paired ? '1' : null, source }
   const webview = {
     addEventListener(_, fn) { receive = fn }, removeEventListener() {},
@@ -83,7 +85,7 @@ export async function mountPage(t, { key = 'folders', source = null, paired = tr
     }
   }
   globalThis.Document = class {}
-  globalThis.window = { chrome: { webview } }
+  globalThis.window = browser ? {} : { chrome: { webview } }
   globalThis.window.top = globalThis.window
   http.defaults.adapter = async config => {
     requests.push(config.method)
@@ -119,12 +121,12 @@ export async function mountPage(t, { key = 'folders', source = null, paired = tr
     disposePinia(store)
   })
   function find(text) {
-    return nodes(root).find(n => n.tag === 'button' && n.content.trim() === text)
+    return nodes(root).find(n => n.tag === 'button' && (n.content.trim() === text || n.props['aria-label'] === text))
   }
   async function click(text) {
     const target = find(text)
     if (!target || target.props.disabled) throw Error('未找到可操作按钮 ' + text)
-    target.props.onClick()
+    target.props.onClick({ currentTarget: target })
     await flush()
   }
   return { root, messages, requests, link: entry.link, user, hello, push, find, click, leave }
