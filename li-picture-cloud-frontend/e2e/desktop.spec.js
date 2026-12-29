@@ -19,12 +19,15 @@ const change = (page, event, payload = null) => page.evaluate(([type, value]) =>
 
 async function setup(page, baseURL, options = {}) {
   const receipt = { approvals: 0, devices: 0, errors: 0, unexpectedRequests: 0 }
+  const localText = [root, ...(options.failures?.items.map(item => item.name) || [])]
+  const leaked = text => localText.some(name => text.includes(name) || text.includes(encodeURIComponent(name)))
   page.on('pageerror', () => { receipt.errors++ })
   page.on('console', msg => {
-    if (msg.text().includes('[Vue warn]') || msg.text().includes(root)) receipt.errors++
+    if (msg.text().includes('[Vue warn]') || leaked(msg.text())) receipt.errors++
   })
   await page.route('**/*', async route => {
     const request = route.request()
+    if (leaked(request.url()) || leaked(request.postData() || '')) receipt.errors++
     const { origin, pathname } = new URL(request.url())
     if (origin !== baseURL) return route.abort()
     if (request.isNavigationRequest()) {
@@ -56,7 +59,7 @@ async function setup(page, baseURL, options = {}) {
     let receive
     const state = globalThis.fixture = {
       calls: [], checks: [], paired: settings.paired !== false, verified: settings.verified !== false,
-      source: settings.source || null,
+      source: settings.source || null, failures: settings.failures,
       push(type, payload) { receive({ data: JSON.stringify({ type, payload }) }) }
     }
     chrome.webview = {
@@ -80,6 +83,16 @@ async function setup(page, baseURL, options = {}) {
             reply({ sourceId: '122' }, settings.result)
             if (state.source) queueMicrotask(() => state.push('statusChanged', state.source))
             return
+          case 'listFailures': return state.failures ? reply(state.failures) : reply(null, 'INTERNAL')
+          case 'retryFailed': {
+            const { items } = state.failures
+            const count = settings.queued ?? state.failures.retryableTotal
+            state.failures = { total: state.failures.total - count, retryableTotal: 0, items: items.filter(row => !row.retryable) }
+            state.source.pending += count
+            state.source.failed -= count
+            state.push('statusChanged', state.source)
+            return reply({ count })
+          }
           case 'recheck': return reply({})
           default: return reply(null, 'UNKNOWN_TYPE')
         }
@@ -191,6 +204,104 @@ for (const result of [null, 'AUTOSTART_FAILED', 'INTERNAL']) {
     expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
   })
 }
+
+const progress = { ...active, ready: 124, pending: 8 }
+const twoFailures = {
+  total: 2, retryableTotal: 1,
+  items: [
+    { name: '码头交接-01.png', hint: '.', code: 'TIMEOUT', retryable: true },
+    { name: '码头交接-01.png', hint: '旧稿', code: 'DECODE_ERROR', retryable: false }
+  ]
+}
+
+test('@on 统计不填零、整理中、额度与本机文字识别', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { source: { ...active, scanning: true } })
+  await page.goto('/desktop/folders')
+  await expect(page.getByText('待统计', { exact: true })).toHaveCount(3)
+  await expect(page.getByText('0 张', { exact: true })).toHaveCount(0)
+  await capture(page, '06-统计')
+  await change(page, 'statusChanged', progress)
+  await page.getByText('识别方式与费用').click()
+  await expect(page.getByText('整理中', { exact: true })).toBeVisible()
+  await capture(page, '07-进度', true)
+  await change(page, 'statusChanged', { ...progress, ocrUnavailable: true, quotaPausedUntil: '2027-01-01T00:05:00Z' })
+  await expect(page.getByText(/今天的识别额度已用完/)).toBeVisible()
+  await expect(page.getByText(/本机文字识别暂不可用/)).toBeVisible()
+  await capture(page, '08-额度与文字识别')
+  expect(await hostCalls(page)).toEqual(['hello'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 失败同名与键盘重试，只在本机展示', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { source: { ...progress, failed: 2 }, failures: twoFailures })
+  await page.goto('/desktop/folders')
+  const rows = page.getByRole('list', { name: '本机失败清单' })
+  await expect(rows.getByText('码头交接-01.png')).toHaveCount(2)
+  await expect(rows.getByText(/就在授权文件夹里/)).toBeVisible()
+  await expect(rows.getByText(/旧稿/)).toBeVisible()
+  await capture(page, '09-同名失败', true)
+  await page.setViewportSize({ width: 824, height: 742 })
+  const retry = button(page, '重试 1 项')
+  await retry.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('9 张', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 张', { exact: true })).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await expect(rows.getByText(/检查原图/)).toBeVisible()
+  await capture(page, '10-已重试')
+  expect(await page.evaluate(() => {
+    const text = JSON.stringify([globalThis.localStorage, globalThis.sessionStorage, globalThis.history.state,
+      decodeURIComponent(globalThis.location.href)])
+    return ['项目截图', '码头交接', '旧稿'].some(piece => text.includes(piece))
+  })).toBe(false)
+  expect(await hostCalls(page)).toEqual(['hello', 'listFailures', 'retryFailed', 'listFailures'])
+  await change(page, 'sessionChanged')
+  await expect(page.getByText(/码头交接/)).toHaveCount(0)
+  expect(receipt.errors + receipt.unexpectedRequests + receipt.devices).toBe(0)
+})
+
+test('@on 只有第 201 项可重试，窄屏可读长名，按执行时零项反馈', async ({ page, baseURL }) => {
+  const items = Array.from({ length: 200 }, (_, i) => ({
+    name: i === 0 ? '预览草稿-' + 'long-file-'.repeat(10) + '.png' : '校稿-' + i + '.png',
+    hint: null, code: 'DECODE_ERROR', retryable: false
+  }))
+  const receipt = await setup(page, baseURL, { source: { ...progress, failed: 201 }, queued: 0,
+    failures: { total: 201, retryableTotal: 1, items } })
+  await page.goto('/desktop/folders')
+  const rows = page.getByRole('list', { name: '本机失败清单' })
+  await expect(rows.getByRole('listitem')).toHaveCount(200)
+  await expect(page.getByText(/最新 200 项/)).toBeVisible()
+  await capture(page, '13-超出清单', true)
+  expect(await rows.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await rows.focus()
+  await page.keyboard.press('End')
+  await expect(rows.getByText('校稿-199.png')).toBeInViewport()
+  await button(page, '重试 1 项').click()
+  await expect(page.getByText('当前没有可重试项')).toBeVisible()
+  await expect(button(page, '重试 1 项')).toHaveCount(0)
+  expect(await hostCalls(page)).toEqual(['hello', 'listFailures', 'retryFailed', 'listFailures'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 失败明细不可用时只显示总数，断盘后无重试', async ({ page, baseURL }) => {
+  const source = { ...progress, failed: 2 }
+  const receipt = await setup(page, baseURL, { source })
+  await page.goto('/desktop/folders')
+  await expect(page.getByText('2 张', { exact: true })).toBeVisible()
+  await expect(button(page, '重新获取明细')).toBeVisible()
+  await capture(page, '11-无明细')
+  await page.evaluate(rows => { globalThis.fixture.failures = rows }, twoFailures)
+  await button(page, '重新获取明细').click()
+  await expect(button(page, '重试 1 项')).toBeVisible()
+  for (const override of [{ sourceStatus: 'PAUSED' }, { error: 'QUOTA_EXCEEDED' }, { sourceStatus: 'UNAVAILABLE' }]) {
+    await change(page, 'statusChanged', { ...source, ...override })
+    await expect(button(page, '重试 1 项')).toHaveCount(0)
+  }
+  await expect(page.getByText(/以上是上次可用时的记录/)).toBeVisible()
+  await capture(page, '12-断盘')
+  expect(await hostCalls(page)).toEqual(['hello', 'listFailures', 'listFailures'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
 
 test('@on 长路径、数量上限、键盘与切号清除', async ({ page, baseURL }) => {
   const path = root + '\\设计协作\\年度归档\\移动客户端\\文档交接与验收\\' +

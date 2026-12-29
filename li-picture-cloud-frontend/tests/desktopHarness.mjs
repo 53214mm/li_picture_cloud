@@ -105,8 +105,13 @@ export async function mountPage(t, { key = 'folders', source = null, paired = tr
   await entry.startDesktop({ router })
   app.mount(root)
   await flush()
+  let mounted = true
+  function leave() {
+    if (mounted) app.unmount()
+    mounted = false
+  }
   t.after(() => {
-    app.unmount()
+    leave()
     entry.pairing.dispose()
     entry.link.dispose()
     delete globalThis.Document
@@ -122,5 +127,5 @@ export async function mountPage(t, { key = 'folders', source = null, paired = tr
     target.props.onClick()
     await flush()
   }
-  return { root, messages, requests, link: entry.link, user, hello, push, find, click }
+  return { root, messages, requests, link: entry.link, user, hello, push, find, click, leave }
 }

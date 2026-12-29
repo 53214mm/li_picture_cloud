@@ -47,11 +47,7 @@
       <FolderConsent v-else-if="form.stage === 'confirm'" v-model:autostart="form.autostart"
                      :form="form" :name="link.deviceName" />
 
-      <section v-else class="dt-paper">
-        <h2>{{ link.deviceName }}</h2>
-        <p class="dt-location" dir="ltr">{{ link.status.root }}</p>
-        <p>已开启整理</p>
-      </section>
+      <FolderProgress v-else :link="link" :form="form" />
     </template>
   </DesktopPage>
 </template>
@@ -67,6 +63,7 @@ import DesktopPage from './DesktopPage.vue'
 import DeviceIcon from './DeviceIcon.vue'
 import DesktopDialog from './DesktopDialog.vue'
 import FolderConsent from './folders/FolderConsent.vue'
+import FolderProgress from './folders/FolderProgress.vue'
 
 defineOptions({ name: 'DesktopFolders' })
 const user = useUserStore()
