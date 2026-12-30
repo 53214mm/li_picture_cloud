@@ -1,7 +1,7 @@
 <template>
   <FolderProgress :link="link" :form="form">
     <p v-if="notice" class="dt-callout" role="status">{{ notice }}</p>
-    <div class="dt-actions">
+    <div class="dt-actions" :data-recall-wait="busy ? '' : null">
       <button v-if="canPause" ref="pauseButton" class="dt-button" type="button"
               :disabled="busy || form.busy" @click="confirming = true">
         <DeviceIcon name="pause" />暂停整理

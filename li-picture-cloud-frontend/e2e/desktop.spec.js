@@ -38,7 +38,10 @@ async function setup(page, baseURL, options = {}) {
     if (!pathname.startsWith('/api/')) return route.continue()
     const ok = data => route.fulfill({ json: { code: 0, data } })
     const key = request.method() + ' ' + pathname
-    if (key === 'GET /api/user/current') return ok(member)
+    if (key === 'GET /api/user/current') return ok(options.guest ? null : member)
+    if (key === 'POST /api/user/login' && options.guest) return ok(member)
+    if (key === 'GET /api/picture/tag_category') return ok({ tagList: [], categoryList: [] })
+    if (key === 'POST /api/picture/list/page/vo/cache') return ok({ records: [], total: 0 })
     if (key === 'GET /api/workspace/summary') return ok({ complete: true, recallEnabled: true, spaces: [] })
     if (key === 'POST /api/space/list/page/vo') return ok({ current: 1, size: 20, records: [], total: 0 })
     if (['POST /api/spaceUser/list/my', 'GET /api/space/list/level'].includes(key)) return ok([])
@@ -66,7 +69,7 @@ async function setup(page, baseURL, options = {}) {
     const chrome = globalThis.chrome ??= {}
     let receive
     const state = globalThis.fixture = {
-      calls: [], checks: [], paired: settings.paired !== false, verified: settings.verified !== false,
+      calls: [], tray: [], checks: [], paired: settings.paired !== false, verified: settings.verified !== false,
       source: settings.source || null, failures: settings.failures,
       push(type, payload) { receive({ data: JSON.stringify({ type, payload }) }) }
     }
@@ -74,12 +77,28 @@ async function setup(page, baseURL, options = {}) {
       addEventListener(_, handler) { receive = handler },
       removeEventListener() { receive = null },
       postMessage({ type, id, payload }) {
+        if (!id && type === 'recallSubscribe') {
+          state.tray.push(type)
+          state.push('recallChallenge', { challenge: 'b'.repeat(32) })
+          return
+        }
+        if (!id && ['recallReady', 'recallUnsubscribe'].includes(type) && payload.challenge === 'b'.repeat(32)) {
+          state.tray.push(type)
+          return
+        }
         state.calls.push(type)
         if (!id) throw Error()
         const reply = (data, error = null) => queueMicrotask(() => receive({
           data: JSON.stringify({ id, ok: !error, data, error })
         }))
         switch (type) {
+          case 'recallCreate':
+            if (settings.queryError) return reply(settings.queryError === 'SEARCH_FAILED' ?
+              { message: '服务暂不可用' } : null, settings.queryError)
+            return reply({ searchId: 's1', view: 'one' })
+          case 'recallGet':
+            if (payload.searchId !== 's1') throw Error()
+            return reply(settings.resultPage)
           case 'hello': {
             const data = { session: { verified: state.verified, userId: '42' },
               deviceId: state.paired ? '81' : null, deviceName: state.paired ? name : null,
@@ -112,6 +131,10 @@ async function setup(page, baseURL, options = {}) {
           case 'recheck': return reply({})
           case 'pause':
           case 'resume':
+            if (settings.holdPause) {
+              state.finishPause = () => reply(null, 'NOT_READY')
+              return
+            }
             state.source.sourceStatus = type === 'pause' ? 'PAUSED' : 'ACTIVE'
             state.push('statusChanged', state.source)
             return reply({})
@@ -145,6 +168,11 @@ test('@off 默认关闭，空间无入口且直达不探测宿主', async ({ pag
   await page.goto('/space/my')
   await expect(page.locator('.space-actions')).toBeVisible()
   await expect(page.locator('.space-actions a[href^="/desktop/"]')).toHaveCount(0)
+  expect(await page.evaluate(() => globalThis.fixture.tray)).toEqual([])
+  await page.goto('/recall')
+  await expect(page.locator('#recall-query')).toBeVisible()
+  expect(await page.evaluate(() => globalThis.fixture.tray)).toEqual([])
+  expect(await hostCalls(page)).toEqual([])
   expect(await hostCalls(page)).toEqual([])
   await page.goto('/desktop/folders')
   await expect(page.getByRole('heading', { name: '页面不可用', exact: true })).toBeVisible()
@@ -715,7 +743,7 @@ for (const local of [false, true]) {
   })
 }
 
-for (const mode of ['browser', 'late', 'ready']) {
+for (const mode of ['browser', 'late']) {
   test('@on 普通查询不因桌面就绪补取本机图 ' + mode, async ({ page, baseURL }) => {
     const receipt = await setup(page, baseURL, {
       browser: mode === 'browser', source: progress, holdHello: mode === 'late' ? [1] : []
@@ -753,3 +781,301 @@ for (const mode of ['browser', 'late', 'ready']) {
     expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
   })
 }
+
+const queryField = page => page.locator('#recall-query')
+const localScope = '这台电脑还有图片待整理。查找只覆盖已整理的内容，稍后可以再查。'
+const found = (i, extra = {}) => ({
+  kind: 'IMAGE', origin: 'DEVICE', deviceId: current.id, assetId: String(i), sourceStatus: 'ACTIVE',
+  deviceName: machine, fileName: '例图' + i + '.png', width: 600, height: 400, reason: '本机线索', ...extra
+})
+async function tray(page) {
+  await change(page, 'focusRecall')
+  await expect(queryField(page)).toBeFocused()
+}
+
+test('@on 已绑定桌面一次查询两个来源，列表中段重试、主动移焦、原图与托盘', async ({ page, baseURL }) => {
+  const items = Array.from({ length: 24 }, (_, i) => found(i + 1))
+  items.push(found(25, { deviceId: '82', deviceName: '旧电脑' }),
+    found(26, { origin: 'CLOUD', deviceId: null, fileName: '云图', reason: '云端线索' }))
+  const receipt = await setup(page, baseURL, { source: progress, resultPage: { items, done: true, pendingInScope: 7 } })
+  const reads = []
+  const blocked = [Promise.withResolvers(), Promise.withResolvers()]
+  await page.route('https://device.lipicturecloud.local/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    reads.push(path)
+    const n = reads.filter(p => p === path).length
+    const headers = { 'access-control-allow-origin': baseURL, 'access-control-allow-private-network': 'true' }
+    // Only the two retry clicks wait. Switching to "many" mounts a new list.
+    if (path === '/thumb/14' && (n === 2 || n === 3)) await blocked[n - 2].promise
+    if (path === '/thumb/14' && n < 3) return route.fulfill({ status: 404, headers })
+    return route.fulfill({ headers, contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#336699"/></svg>' })
+  })
+  await page.goto('/recall')
+  await expect.poll(() => hostCalls(page)).toEqual(['hello'])
+  await queryField(page).fill('线索')
+  await queryField(page).press('Enter')
+  await expect(page.getByText('绫页：云端线索')).toBeVisible()
+  await expect(page.getByText('绫页：本机线索').first()).toBeVisible()
+  const card = name => page.locator('.result').filter({ has: page.getByRole('heading', { name, exact: true }) })
+  const here = card('例图1.png')
+  await expect(here).toContainText('本机截图 · 书房电脑')
+  await expect(here).toContainText('绫页：本机线索')
+  await expect(here.getByRole('button', { name: '查看原图 例图1.png' })).toBeVisible()
+  const other = card('例图25.png')
+  await expect(other).toContainText('本机截图 · 旧电脑')
+  await expect(other).toContainText('回到那台电脑的桌面端查看')
+  await expect(other).toContainText('绫页：本机线索')
+  await expect(other.locator('button,img')).toHaveCount(0)
+  const cloud = card('云图')
+  await expect(cloud).toContainText('云空间')
+  await expect(cloud).toContainText('绫页：云端线索')
+  await expect(cloud.getByRole('button', { name: /查看原图/ })).toHaveCount(0)
+  await expect(page.getByText(/回到那台电脑/)).toBeVisible()
+  await expect(page.getByText(/还有 7 张图在整理/)).toBeVisible()
+  await expect(page.getByText(localScope)).toHaveCount(0)
+  await expect(page.getByText(/当前只查了/)).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '查看本机进度' })).toHaveAttribute('href', '/desktop/folders')
+  await expect(page.locator('.result img')).toHaveCount(23)
+  await capture(page, '33-双来源', true)
+  await page.setViewportSize({ width: 824, height: 742 })
+  await cloud.scrollIntoViewIfNeeded()
+  if (process.env.LP_DESKTOP_SHOTS) await page.screenshot({
+    path: join(process.env.LP_DESKTOP_SHOTS, '36-异机与云图.png')
+  })
+  await page.setViewportSize({ width: 320, height: 700 })
+  expect(reads).toHaveLength(24)
+  expect(reads.some(p => p.includes('original') || p === '/thumb/25')).toBe(false)
+  const retry = button(page, '重试预览 例图14.png')
+  const full = n => button(page, '查看原图 例图' + n + '.png')
+  await retry.scrollIntoViewIfNeeded()
+  await full(13).focus()
+  await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => reads.length).toBe(25)
+  await page.keyboard.press('Tab')
+  await expect(full(15)).toBeFocused()
+  blocked[0].resolve()
+  await expect(retry).toBeVisible()
+  await expect(full(15)).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => reads.length).toBe(26)
+  blocked[1].resolve()
+  await expect(full(14)).toBeFocused()
+  if (process.env.LP_DESKTOP_SHOTS) await page.screenshot({
+    path: join(process.env.LP_DESKTOP_SHOTS, '34-列表中段重试.png')
+  })
+  const y = await page.evaluate(() => globalThis.scrollY)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('dialog img')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(full(14)).toBeFocused()
+  expect(await page.evaluate(() => globalThis.scrollY)).toBe(y)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('dialog img')).toBeVisible()
+  await change(page, 'focusRecall')
+  await tray(page)
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
+  await expect(queryField(page)).toHaveValue('线索')
+  expect(reads.filter(path => path === '/thumb/14')).toHaveLength(3)
+  await page.getByRole('tab', { name: '看同类' }).click()
+  await expect(page.locator('.result')).toHaveCount(12)
+  await button(page, '继续看').click()
+  await expect(page.locator('.result')).toHaveCount(24)
+  await expect(page.locator('.result img')).toHaveCount(24)
+  expect(reads.filter(path => path === '/thumb/14')).toHaveLength(4)
+  expect(await hostCalls(page)).toEqual(['hello', 'recallCreate', 'recallGet', 'recallGet'])
+  await change(page, 'deviceRevoked')
+  await expect(page.locator('.result')).toHaveCount(0)
+  await expect(page.getByText(/授权有变化/)).toBeVisible()
+  await expect(queryField(page)).toHaveValue('线索')
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 托盘从图库进找图，hello 未完成也能输入，不自动查找', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { holdHello: [1] })
+  await page.goto('/gallery')
+  await expect.poll(() => hostCalls(page)).toEqual(['hello'])
+  await expect.poll(() => page.evaluate(() => globalThis.fixture.tray)).toEqual(['recallSubscribe', 'recallReady'])
+  await tray(page)
+  await page.keyboard.type('abc')
+  await tray(page)
+  await expect(queryField(page)).toHaveValue('abc')
+  expect(await hostCalls(page)).toEqual(['hello'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+for (const error of ['NOT_READY', 'TIMEOUT', 'REQUEST_FAILED', 'SEARCH_FAILED']) {
+  test('@on 宿主查询失败不重发不切网页 ' + error, async ({ page, baseURL }) => {
+    const receipt = await setup(page, baseURL, { source: progress, queryError: error })
+    await page.goto('/recall')
+    await expect(page.getByRole('link', { name: '查看本机进度' })).toBeVisible()
+    await queryField(page).fill('线索')
+    await queryField(page).press('Enter')
+    await expect(page.locator('#recall-results [role=alert]')).toBeVisible()
+    if (error === 'SEARCH_FAILED') await expect(page.getByText('服务暂不可用')).toBeVisible()
+    expect(await hostCalls(page)).toEqual(['hello', 'recallCreate'])
+    expect(receipt.unexpectedRequests + receipt.errors).toBe(0)
+  })
+}
+
+test('@on 本机 pending 独立提示，零命中与来源不可用分开', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { source: progress, resultPage: { items: [], done: true } })
+  await page.goto('/recall')
+  await expect(page.getByText(localScope)).toBeVisible()
+  await expect(page.getByText(/当前只查了/)).toHaveCount(0)
+  await tray(page)
+  await expect(queryField(page)).toHaveValue('')
+  await expect(page.getByText(localScope)).toBeVisible()
+  expect(await hostCalls(page)).toEqual(['hello'])
+  await capture(page, '37-托盘尚未查询', true)
+  await queryField(page).fill('线索')
+  await queryField(page).press('Enter')
+  await expect(page.getByRole('heading', { name: '没有找到' })).toBeVisible()
+  await expect(page.getByText(localScope)).toBeVisible()
+  await capture(page, '35-待整理和空结果', true)
+  await expect(page.getByText('来源暂不可用')).toHaveCount(0)
+  await change(page, 'statusChanged', { ...progress, pending: 0 })
+  await expect(page.getByText(localScope)).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '查看本机进度' })).toHaveCount(0)
+  expect(await hostCalls(page)).toEqual(['hello', 'recallCreate', 'recallGet'])
+  await expect(page.getByText(/当前只查了/)).toHaveCount(0)
+  expect(receipt.unexpectedRequests + receipt.errors).toBe(0)
+})
+
+test('@on 未登录时托盘先登录再回找图，输入无需点击', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { guest: true })
+  await page.goto('/gallery')
+  await expect.poll(() => page.evaluate(() => globalThis.fixture.tray)).toContain('recallReady')
+  await change(page, 'focusRecall')
+  await expect(page).toHaveURL(/\/login\?redirect=(?:%2F|\/)recall/)
+  await page.locator('.auth-form input[type=text]').fill('fixture')
+  await page.locator('.auth-form input[type=password]').fill('test-only')
+  await page.locator('.auth-form button[type=submit]').click()
+  await expect(queryField(page)).toBeFocused()
+  await page.keyboard.type('abc')
+  await expect(queryField(page)).toHaveValue('abc')
+  expect(await hostCalls(page)).toEqual(['hello'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 设备移除只取消，不确认、不抢回找图焦点', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { devices: deviceRows, deleteId: notebook.id })
+  await page.goto('/desktop/devices')
+  await button(page, '移除设备 随身笔记本').click()
+  await expect(button(page, '取消')).toBeFocused()
+  await tray(page)
+  await page.keyboard.type('abc')
+  await expect(queryField(page)).toHaveValue('abc')
+  expect(receipt.deletions ?? 0).toBe(0)
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 选好目录不丢弃也不代确认，用户取消后响应一次', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL)
+  await page.goto('/desktop/folders')
+  await button(page, '选择文件夹').click()
+  const cancel = button(page, '取消')
+  await expect(cancel).toBeVisible()
+  await change(page, 'focusRecall')
+  await change(page, 'focusRecall')
+  await expect(button(page, '确认并开启整理')).toBeVisible()
+  await cancel.click()
+  await expect(queryField(page)).toBeFocused()
+  expect(await hostCalls(page)).toEqual(['hello', 'pickFolder'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 正在写暂停时等待回执再聚焦，不重发', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, { source: progress, holdPause: true })
+  await page.goto('/desktop/folders')
+  await button(page, '暂停整理').click()
+  await button(page, '确认暂停').click()
+  await expect(button(page, '取消')).toBeDisabled()
+  await change(page, 'focusRecall')
+  await change(page, 'focusRecall')
+  await expect(button(page, '取消')).toBeDisabled()
+  await page.evaluate(() => globalThis.fixture.finishPause())
+  await expect(queryField(page)).toBeFocused()
+  expect(await hostCalls(page)).toEqual(['hello', 'pause'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+test('@on 正式列表第三项重试移到第四项，切号后旧图迟到不可见', async ({ page, baseURL }) => {
+  const items = Array.from({ length: 5 }, (_, i) => found(i + 1))
+  const receipt = await setup(page, baseURL, { source: progress, resultPage: { items, done: true } })
+  const pending = Promise.withResolvers()
+  let third = 0
+  await page.route('https://device.lipicturecloud.local/**', async route => {
+    const headers = { 'access-control-allow-origin': baseURL, 'access-control-allow-private-network': 'true' }
+    if (route.request().url().endsWith('/thumb/3')) {
+      if (++third === 1) return route.fulfill({ status: 404, headers })
+      await pending.promise
+    }
+    await route.fulfill({ headers, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"/>' })
+  })
+  await page.goto('/recall')
+  await expect(page.getByText(localScope)).toBeVisible()
+  await queryField(page).fill('示例')
+  await queryField(page).press('Enter')
+  await expect(page.locator('.result img')).toHaveCount(4)
+  await button(page, '重试预览 例图3.png').focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => third).toBe(2)
+  await page.keyboard.press('Tab')
+  await expect(button(page, '查看原图 例图4.png')).toBeFocused()
+  await change(page, 'sessionChanged')
+  await expect(page.locator('.result')).toHaveCount(0)
+  pending.resolve()
+  await queryField(page).focus()
+  await page.keyboard.type('abc')
+  await expect(queryField(page)).toHaveValue('示例abc')
+  await expect(page.locator('.result img')).toHaveCount(0)
+  expect(await hostCalls(page)).toEqual(['hello', 'recallCreate', 'recallGet'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})
+
+for (const leave of ['finish', 'sessionChanged', 'navigate']) {
+  test('@on 恢复写入时托盘意图随会话与页面失效 ' + leave, async ({ page, baseURL }) => {
+    const receipt = await setup(page, baseURL, {
+      source: { ...progress, sourceStatus: 'PAUSED' }, holdPause: true
+    })
+    await page.goto('/desktop/folders')
+    await button(page, '恢复整理').click()
+    await expect(button(page, '恢复整理')).toBeDisabled()
+    await change(page, 'focusRecall')
+    await change(page, 'focusRecall')
+    await expect(button(page, '恢复整理')).toBeDisabled()
+    if (leave === 'sessionChanged') await change(page, 'sessionChanged')
+    if (leave === 'navigate') {
+      await page.locator('.dt-back').click()
+      await expect(page).toHaveURL(/\/space\/my$/)
+    }
+    await page.evaluate(() => globalThis.fixture.finishPause())
+    if (leave === 'finish') await expect(queryField(page)).toBeFocused()
+    else {
+      await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(done)))
+      await expect(queryField(page)).toHaveCount(0)
+    }
+    expect(await hostCalls(page)).toEqual(['hello', 'resume'])
+    expect(receipt.unexpectedRequests + receipt.errors).toBe(0)
+  })
+}
+
+test('@on 只有平台待处理时不附加本机提示或链接', async ({ page, baseURL }) => {
+  const receipt = await setup(page, baseURL, {
+    source: { ...progress, pending: 0 }, resultPage: { items: [], pendingInScope: 7, done: true }
+  })
+  await page.goto('/recall')
+  await expect.poll(() => hostCalls(page)).toEqual(['hello'])
+  await queryField(page).fill('线索')
+  await queryField(page).press('Enter')
+  await expect(page.getByText(/还有 7 张图在整理/)).toBeVisible()
+  await expect(page.getByText(localScope)).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '查看本机进度' })).toHaveCount(0)
+  expect(await hostCalls(page)).toEqual(['hello', 'recallCreate', 'recallGet'])
+  expect(receipt.errors + receipt.unexpectedRequests).toBe(0)
+})

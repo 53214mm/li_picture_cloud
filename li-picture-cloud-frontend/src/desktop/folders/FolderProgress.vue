@@ -1,5 +1,5 @@
 <template>
-  <section class="dt-paper dt-progress">
+  <section class="dt-paper dt-progress" :data-recall-wait="failures.retrying ? '' : null">
     <div class="dt-edge">
       <h2>{{ link.deviceName }}</h2>
       <span class="dt-badge" :class="{ 'dt-waiting': offline || paused || quota }" role="status">{{ label }}</span>

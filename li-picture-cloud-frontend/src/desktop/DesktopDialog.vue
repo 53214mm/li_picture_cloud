@@ -1,5 +1,6 @@
 <template>
-  <dialog ref="dialog" class="desktop-dialog" :aria-labelledby="titleId" @cancel.prevent="cancel">
+  <dialog ref="dialog" class="desktop-dialog" :data-recall-cancel="busy ? null : ''"
+          :aria-labelledby="titleId" @cancel.prevent="cancel">
     <h2 :id="titleId">{{ title }}</h2>
     <slot />
     <div class="dt-actions">

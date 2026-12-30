@@ -1,5 +1,6 @@
 <template>
   <DesktopPage title="本机文件夹" icon="folder" description="本页只管理当前账号在这台电脑上的一个文件夹。"
+               :data-recall-wait="form.busy || pairing.busy ? '' : null"
                :back="fromDevices ? '/desktop/devices' : '/space/my'" :back-label="fromDevices ? '设备' : '我的空间'">
     <template v-if="link.ready">
       <p v-if="link.notice" class="dt-callout" role="status">{{ link.notice }}</p>

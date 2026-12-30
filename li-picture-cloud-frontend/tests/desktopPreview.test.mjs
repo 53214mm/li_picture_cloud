@@ -168,12 +168,13 @@ test('a response being converted to a blob cannot deliver after abort', async t 
   assert.deepEqual(created, revoked)
 })
 
-test('desktop entry keeps ordinary queries ordinary even when local capability is ready', async t => {
+test('desktop entry selects paired searches but cannot preview a different device', async t => {
   const { mountPage } = await import('./desktopHarness.mjs')
   const page = await mountPage(t, { source: { root: 'sample', sourceStatus: 'ACTIVE' } })
   const entry = await import('../src/desktop/entry.js')
   assert.equal(page.link.paired, true)
-  assert.equal(entry.pickRecallApi(), null)
+  assert.equal(typeof entry.pickRecallApi()?.create, 'function')
+  assert.equal(typeof entry.pickRecallApi()?.get, 'function')
   assert.ok(entry.recallParts.Image)
   assert.equal(typeof entry.requestPreview, 'function')
   const fetch = t.mock.method(globalThis, 'fetch', async () => ok())

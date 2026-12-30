@@ -79,6 +79,7 @@ export async function mountPage(t, { key = 'folders', source = null, paired = tr
   const webview = {
     addEventListener(_, fn) { receive = fn }, removeEventListener() {},
     async postMessage({ id, type, payload }) {
+      if (!id && ['recallSubscribe', 'recallReady', 'recallUnsubscribe'].includes(type)) return
       messages.push(type)
       const reply = type === 'hello' ? { data: hello } : await handle?.(type, payload)
       receive({ data: JSON.stringify({ id, ok: !reply?.error, data: {}, ...reply }) })

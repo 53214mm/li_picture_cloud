@@ -26,6 +26,31 @@ test('only the top level WebView is a bridge, ordinary pages do not probe it', a
   assert.deepEqual(sent, [])
 })
 
+test('tray handshake and input focus work before hello and end on dispose', async t => {
+  const { host, send, sent } = setup()
+  const { createDesktopLink } = await import('../src/desktop/link.js')
+  const { ref } = await import('vue')
+  const router = { currentRoute: ref({ name: 'gallery' }), isReady: async () => {}, push: async route => { router.currentRoute.value = route } }
+  const previous = globalThis.document
+  const input = { value: '保持', focus: t.mock.fn() }
+  globalThis.document = { querySelector: selector => selector === '#recall-query' ? input : null }
+  t.after(() => { globalThis.document = previous })
+  const link = createDesktopLink({ host, router, user: {}, session: { sessionKey: Symbol() }, resultsEpoch: ref(0) })
+  t.after(() => link.dispose())
+  assert.deepEqual(sent.map(x => x.type), ['hello', 'recallSubscribe'])
+  const challenge = 'a'.repeat(32)
+  send({ type: 'recallChallenge', payload: { challenge } })
+  assert.deepEqual(sent.at(-1), { type: 'recallReady', payload: { challenge } })
+  send({ type: 'focusRecall' })
+  await t.waitFor(() => input.focus.mock.callCount() > 0)
+  assert.equal(router.currentRoute.value.name, 'recall')
+  assert.equal(input.value, '保持')
+  assert.equal(link.ready, false)
+  link.dispose()
+  assert.deepEqual(sent.at(-1), { type: 'recallUnsubscribe', payload: { challenge } })
+  assert.equal(sent.length, 4)
+})
+
 test('request ids distinguish concurrent operations, JSON pushes and structured failures', async () => {
   const { host, sent, send } = setup()
   const notices = []
@@ -72,3 +97,39 @@ test('host deadlines leave the native chooser unbounded', () => {
     for (const type of types.split(' ')) assert.equal(timeoutFor(type), seconds * 1000)
   }
 })
+
+for (const end of ['sessionChanged', 'navigation', 'dispose', 'release']) {
+  test('tray waits behind other modals and cancels stale focus after ' + end, async t => {
+    const { createDesktopLink } = await import('../src/desktop/link.js')
+    const { ref } = await import('vue')
+    const { host, send } = setup()
+    const router = { currentRoute: ref({ name: 'gallery' }), isReady: async () => {},
+      push: t.mock.fn(async route => { router.currentRoute.value = route }) }
+    let mutator
+    let busy = true
+    const dialog = { hasAttribute: () => false }
+    const saved = { document: globalThis.document, MutationObserver: globalThis.MutationObserver }
+    globalThis.MutationObserver = class {
+      constructor(callback) { mutator = callback }
+      observe() {}
+      disconnect() {}
+    }
+    const input = { focus: t.mock.fn() }
+    globalThis.document = { querySelector: key => key === '#recall-query' ? input : busy ? dialog : null }
+    const link = createDesktopLink({ host, router, user: {}, session: { sessionKey: Symbol() }, resultsEpoch: ref(0) })
+    t.after(() => { link.dispose(); Object.assign(globalThis, saved) })
+    send({ type: 'focusRecall' })
+    send({ type: 'focusRecall' })
+    await t.waitFor(() => !!mutator)
+    assert.equal(router.push.mock.callCount(), 0)
+    if (end === 'sessionChanged') send({ type: end })
+    if (end === 'navigation') router.currentRoute.value = { name: 'spaces' }
+    if (end === 'dispose') link.dispose()
+    busy = false
+    mutator()
+    await new Promise(resolve => globalThis.setImmediate(resolve))
+    const count = end === 'release' ? 1 : 0
+    assert.equal(router.push.mock.callCount(), count)
+    assert.equal(input.focus.mock.callCount(), count)
+  })
+}

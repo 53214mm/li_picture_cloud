@@ -50,6 +50,11 @@ export function connectHost(scope) {
   return {
     get available() { return available },
     request,
+    notify(type, payload = {}) {
+      if (!available || !['recallSubscribe', 'recallReady', 'recallUnsubscribe'].includes(type)) return
+      try { channel.postMessage({ type, payload }) }
+      catch { /* A closing document has no receiver. */ }
+    },
     subscribe(fn) {
       subscribers.add(fn)
       return () => subscribers.delete(fn)

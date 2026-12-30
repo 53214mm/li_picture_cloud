@@ -1,5 +1,5 @@
 <template>
-  <dialog ref="dialog" :aria-labelledby="titleId" @cancel.prevent="emit('close')">
+  <dialog ref="dialog" data-recall-cancel :aria-labelledby="titleId" @cancel.prevent="emit('close')">
     <header>
       <strong :id="titleId">{{ item.fileName || '本机截图' }}</strong>
       <button v-if="src" type="button" @click="actual = !actual">{{ actual ? '适应窗口' : '原始尺寸' }}</button>

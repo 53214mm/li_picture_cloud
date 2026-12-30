@@ -1,10 +1,12 @@
 import { shallowReactive, watch } from 'vue'
 import { exactEntityId } from '../utils/entityId.js'
 import { messageFor } from './messages.js'
+import { trayReceiver } from './recall/tray.js'
 
 const changed = () => Object.assign(new Error('ACCOUNT_CHANGED'), { code: 'ACCOUNT_CHANGED' })
 
-export function createDesktopLink({ host, user, session, resultsEpoch }) {
+export function createDesktopLink({ host, user, session, resultsEpoch, router }) {
+  const tray = router && host.available ? trayReceiver(host, router, session) : null
   const link = shallowReactive({
     ready: false, readySession: null, paired: false, deviceId: null, deviceName: '',
     status: null, notice: '', previewEpoch: 0, resultsEpoch, identity: Symbol(),
@@ -146,7 +148,11 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   }
 
   function notice(type, payload) {
-    if (type === 'sessionChanged') return lock()
+    if (type === 'focusRecall' || type === 'recallChallenge') return tray?.notice(type, payload)
+    if (type === 'sessionChanged') {
+      tray?.clear()
+      return lock()
+    }
     if (type === 'identityChanged') return notified()
     if (type === 'deviceRevoked' && (link.ready || removedId != null || lastBoundId != null)) {
       invalidateProbe()
@@ -174,12 +180,15 @@ export function createDesktopLink({ host, user, session, resultsEpoch }) {
   }, { immediate: true, flush: 'sync' })
 
   function dispose() {
+    if (disposed) return
     disposed = true
+    tray?.dispose()
     stop()
     unsubscribe()
     lock()
     host.close?.()
   }
 
+  if (tray) host.notify('recallSubscribe')
   return link
 }

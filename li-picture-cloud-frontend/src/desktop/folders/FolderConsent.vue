@@ -1,5 +1,5 @@
 <template>
-  <section class="dt-paper dt-consent" @keydown.esc.prevent="form.cancel">
+  <section class="dt-paper dt-consent" data-recall-wait @keydown.esc.prevent="form.cancel">
     <div class="dt-edge">
       <h2 ref="title" tabindex="-1">确认自动整理范围</h2>
       <span class="dt-badge dt-waiting">尚未授权</span>
